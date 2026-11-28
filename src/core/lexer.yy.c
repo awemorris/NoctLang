@@ -2919,7 +2919,6 @@ static void yynoreturn yy_fatal_error (const char* msg , yyscan_t yyscanner)
 	struct yyguts_t * yyg = (struct yyguts_t*)yyscanner;
 	(void)yyg;
 	(void)msg;
-	/* fprintf( stderr, "%s\n", msg ); */
 	exit( YY_EXIT_FAILURE );
 }
 

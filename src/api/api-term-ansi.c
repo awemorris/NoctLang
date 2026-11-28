@@ -283,194 +283,178 @@ register_term_functions(
 	NoctValue *term_dict)
 {
 	/* Registers Term.open(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.open",
-		"open",
-		0,
-		term_no_param,
-		cfunc_Term_open)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.open",
+				    "open",
+				    0,
+				    term_no_param,
+				    cfunc_Term_open)) {
 		return false;
 	}
 
 	/* Registers Term.close(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.close",
-		"close",
-		0,
-		term_no_param,
-		cfunc_Term_close)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.close",
+				    "close",
+				    0,
+				    term_no_param,
+				    cfunc_Term_close)) {
 		return false;
 	}
 
 	/* Registers Term.isTTY(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.isTTY",
-		"isTTY",
-		0,
-		term_no_param,
-		cfunc_Term_isTTY)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.isTTY",
+				    "isTTY",
+				    0,
+				    term_no_param,
+				    cfunc_Term_isTTY)) {
 		return false;
 	}
 
 	/* Registers Term.size(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.size",
-		"size",
-		0,
-		term_no_param,
-		cfunc_Term_size)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.size",
+				    "size",
+				    0,
+				    term_no_param,
+				    cfunc_Term_size)) {
 		return false;
 	}
 
 	/* Registers Term.resized(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.resized",
-		"resized",
-		0,
-		term_no_param,
-		cfunc_Term_resized)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.resized",
+				    "resized",
+				    0,
+				    term_no_param,
+				    cfunc_Term_resized)) {
 		return false;
 	}
 
 	/* Registers Term.moveTo(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.moveTo",
-		"moveTo",
-		2,
-		term_move_to_param,
-		cfunc_Term_moveTo)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.moveTo",
+				    "moveTo",
+				    2,
+				    term_move_to_param,
+				    cfunc_Term_moveTo)) {
 		return false;
 	}
 
 	/* Registers Term.write(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.write",
-		"write",
-		1,
-		term_write_param,
-		cfunc_Term_write)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.write",
+				    "write",
+				    1,
+				    term_write_param,
+				    cfunc_Term_write)) {
 		return false;
 	}
 
 	/* Registers Term.syncBegin(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.syncBegin",
-		"syncBegin",
-		0,
-		term_no_param,
-		cfunc_Term_syncBegin)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.syncBegin",
+				    "syncBegin",
+				    0,
+				    term_no_param,
+				    cfunc_Term_syncBegin)) {
 		return false;
 	}
 
 	/* Registers Term.syncEnd(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.syncEnd",
-		"syncEnd",
-		0,
-		term_no_param,
-		cfunc_Term_syncEnd)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.syncEnd",
+				    "syncEnd",
+				    0,
+				    term_no_param,
+				    cfunc_Term_syncEnd)) {
 		return false;
 	}
 
 	/* Registers Term.clear(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.clear",
-		"clear",
-		0,
-		term_no_param,
-		cfunc_Term_clear)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.clear",
+				    "clear",
+				    0,
+				    term_no_param,
+				    cfunc_Term_clear)) {
 		return false;
 	}
 
 	/* Registers Term.clearToEol(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.clearToEol",
-		"clearToEol",
-		0,
-		term_no_param,
-		cfunc_Term_clearToEol)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.clearToEol",
+				    "clearToEol",
+				    0,
+				    term_no_param,
+				    cfunc_Term_clearToEol)) {
 		return false;
 	}
 
 	/* Registers Term.setStyle(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.setStyle",
-		"setStyle",
-		1,
-		term_style_param,
-		cfunc_Term_setStyle)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.setStyle",
+				    "setStyle",
+				    1,
+				    term_style_param,
+				    cfunc_Term_setStyle)) {
 		return false;
 	}
 
 	/* Registers Term.showCursor(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.showCursor",
-		"showCursor",
-		1,
-		term_visible_param,
-		cfunc_Term_showCursor)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.showCursor",
+				    "showCursor",
+				    1,
+				    term_visible_param,
+				    cfunc_Term_showCursor)) {
 		return false;
 	}
 
 	/* Registers Term.flush(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.flush",
-		"flush",
-		0,
-		term_no_param,
-		cfunc_Term_flush)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.flush",
+				    "flush",
+				    0,
+				    term_no_param,
+				    cfunc_Term_flush)) {
 		return false;
 	}
 
 	/* Registers Term.readKey(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.readKey",
-		"readKey",
-		1,
-		term_timeout_param,
-		cfunc_Term_readKey)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.readKey",
+				    "readKey",
+				    1,
+				    term_timeout_param,
+				    cfunc_Term_readKey)) {
 		return false;
 	}
 
 	/* Registers Term.pendingInput(). */
-	if (!register_term_function(
-		env,
-		term_dict,
-		"Term.pendingInput",
-		"pendingInput",
-		0,
-		term_no_param,
-		cfunc_Term_pendingInput)) {
+	if (!register_term_function(env,
+				    term_dict,
+				    "Term.pendingInput",
+				    "pendingInput",
+				    0,
+				    term_no_param,
+				    cfunc_Term_pendingInput)) {
 		return false;
 	}
 
@@ -492,13 +476,7 @@ register_term_function(
 	NoctValue function;
 
 	/* Registers the native global function. */
-	if (!noct_register_cfunc(
-		env,
-		global_name,
-		param_count,
-		param,
-		cfunc,
-		NULL)) {
+	if (!noct_register_cfunc(env, global_name, param_count, param, cfunc, NULL)) {
 		return false;
 	}
 
@@ -508,11 +486,7 @@ register_term_function(
 		return false;
 
 	/* Publishes the function in the Term dictionary. */
-	if (!noct_set_dict_elem_cstr(
-		env,
-		term_dict,
-		field_name,
-		&function)) {
+	if (!noct_set_dict_elem_cstr(env, term_dict, field_name, &function)) {
 		return false;
 	}
 
@@ -532,12 +506,11 @@ register_term_constants(
 	/* Publishes each constant in table order. */
 	for (i = 0; i < sizeof(term_consts) / sizeof(term_consts[0]); i++) {
 		/* Creates the next integer dictionary element. */
-		if (!noct_set_dict_elem_make_int(
-			env,
-			term_dict,
-			term_consts[i].name,
-			temporary,
-			term_consts[i].value)) {
+		if (!noct_set_dict_elem_make_int(env,
+						 term_dict,
+						 term_consts[i].name,
+						 temporary,
+						 term_consts[i].value)) {
 			return false;
 		}
 	}
@@ -834,23 +807,13 @@ cfunc_Term_size(
 	}
 
 	/* Publishes the row count. */
-	if (!noct_set_dict_elem_make_int(
-		env,
-		&result,
-		"rows",
-		&temporary,
-		rows)) {
+	if (!noct_set_dict_elem_make_int(env, &result, "rows", &temporary, rows)) {
 		(void)noct_unpin_local(env, 2, &result, &temporary);
 		return false;
 	}
 
 	/* Publishes the column count. */
-	if (!noct_set_dict_elem_make_int(
-		env,
-		&result,
-		"cols",
-		&temporary,
-		columns)) {
+	if (!noct_set_dict_elem_make_int(env, &result, "cols", &temporary, columns)) {
 		(void)noct_unpin_local(env, 2, &result, &temporary);
 		return false;
 	}
@@ -947,12 +910,7 @@ cfunc_Term_moveTo(
 		return false;
 
 	/* Formats the ANSI cursor-position sequence. */
-	snprintf(
-		sequence,
-		sizeof(sequence),
-		"\x1B[%d;%dH",
-		(int)row,
-		(int)column);
+	snprintf(sequence, sizeof(sequence), "\x1B[%d;%dH", (int)row, (int)column);
 
 	/* Buffers the cursor-position sequence. */
 	if (!out_put_cstr(env, sequence))
@@ -1123,56 +1081,31 @@ cfunc_Term_setStyle(
 	/* Reads the optional foreground color. */
 	checked = noct_check_dict_key_cstr(env, &style, "fg", &has_value);
 	if (checked && has_value) {
-		(void)noct_get_dict_elem_check_int(
-			env,
-			&style,
-			"fg",
-			&temporary,
-			&foreground);
+		(void)noct_get_dict_elem_check_int(env, &style, "fg", &temporary, &foreground);
 	}
 
 	/* Reads the optional background color. */
 	checked = noct_check_dict_key_cstr(env, &style, "bg", &has_value);
 	if (checked && has_value) {
-		(void)noct_get_dict_elem_check_int(
-			env,
-			&style,
-			"bg",
-			&temporary,
-			&background);
+		(void)noct_get_dict_elem_check_int(env, &style, "bg", &temporary, &background);
 	}
 
 	/* Reads the optional bold flag. */
 	checked = noct_check_dict_key_cstr(env, &style, "bold", &has_value);
 	if (checked && has_value) {
-		(void)noct_get_dict_elem_check_int(
-			env,
-			&style,
-			"bold",
-			&temporary,
-			&bold);
+		(void)noct_get_dict_elem_check_int(env, &style, "bold", &temporary, &bold);
 	}
 
 	/* Reads the optional reverse-video flag. */
 	checked = noct_check_dict_key_cstr(env, &style, "reverse", &has_value);
 	if (checked && has_value) {
-		(void)noct_get_dict_elem_check_int(
-			env,
-			&style,
-			"reverse",
-			&temporary,
-			&reverse);
+		(void)noct_get_dict_elem_check_int(env, &style, "reverse", &temporary, &reverse);
 	}
 
 	/* Reads the optional underline flag. */
 	checked = noct_check_dict_key_cstr(env, &style, "underline", &has_value);
 	if (checked && has_value) {
-		(void)noct_get_dict_elem_check_int(
-			env,
-			&style,
-			"underline",
-			&temporary,
-			&underline);
+		(void)noct_get_dict_elem_check_int(env, &style, "underline", &temporary, &underline);
 	}
 
 	/* Resets the current terminal style. */
@@ -1201,22 +1134,14 @@ cfunc_Term_setStyle(
 
 	/* Applies the requested foreground color. */
 	if (succeeded && foreground >= 0) {
-		snprintf(
-			sequence,
-			sizeof(sequence),
-			"\x1B[38;5;%dm",
-			foreground);
+		snprintf(sequence, sizeof(sequence), "\x1B[38;5;%dm", foreground);
 		if (!out_put_cstr(env, sequence))
 			succeeded = false;
 	}
 
 	/* Applies the requested background color. */
 	if (succeeded && background >= 0) {
-		snprintf(
-			sequence,
-			sizeof(sequence),
-			"\x1B[48;5;%dm",
-			background);
+		snprintf(sequence, sizeof(sequence), "\x1B[48;5;%dm", background);
 		if (!out_put_cstr(env, sequence))
 			succeeded = false;
 	}
@@ -1277,10 +1202,7 @@ cfunc_Term_flush(
 	/* Writes every buffered byte unless the terminal rejects it. */
 	offset = 0;
 	while (offset < term.out_len) {
-		write_size = write(
-			STDOUT_FILENO,
-			term.out + offset,
-			term.out_len - offset);
+		write_size = write(STDOUT_FILENO, term.out + offset, term.out_len - offset);
 
 		/* Retries an interrupted write and stops on other errors. */
 		if (write_size < 0) {

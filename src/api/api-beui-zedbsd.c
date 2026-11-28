@@ -695,8 +695,10 @@ apply_relative(
 		/* Reports the apply_relative result. */
 		return coordinate + (unsigned)delta;
 	}
-	/* -(INT64_MIN) is not representable, so form the magnitude without
-	 * negating that value directly. */
+	/*
+	 * -(INT64_MIN) is not representable, so form the magnitude without
+	 * negating that value directly.
+	 */
 	magnitude = (uint64_t)(-(delta + 1)) + 1U;
 
 	/* Handles the next apply_relative decision. */
@@ -857,10 +859,7 @@ input_classify(
 			/* Selects only key codes exposed through the BeUI API. */
 			if (is_keyboard_code(code)) {
 				/* Detects support for the selected key code. */
-				if (bit_is_set(
-					capabilities->key_bits,
-					KEY_MAX,
-					code)) {
+				if (bit_is_set(capabilities->key_bits, KEY_MAX, code)) {
 					roles |=
 						INPUT_ROLE_KEYBOARD;
 					break;
@@ -874,10 +873,7 @@ input_classify(
 		/* Requires the relative X axis. */
 		if (bit_is_set(capabilities->relative_bits, REL_MAX, REL_X)) {
 			/* Requires the relative Y axis. */
-			if (bit_is_set(
-				capabilities->relative_bits,
-				REL_MAX,
-				REL_Y)) {
+			if (bit_is_set(capabilities->relative_bits, REL_MAX, REL_Y)) {
 				roles |=
 					INPUT_ROLE_RELATIVE_POINTER;
 			}
@@ -889,10 +885,7 @@ input_classify(
 		/* Requires the absolute X axis. */
 		if (bit_is_set(capabilities->absolute_bits, ABS_MAX, ABS_X)) {
 			/* Requires the absolute Y axis. */
-			if (bit_is_set(
-				capabilities->absolute_bits,
-				ABS_MAX,
-				ABS_Y)) {
+			if (bit_is_set(capabilities->absolute_bits, ABS_MAX, ABS_Y)) {
 				roles |=
 					INPUT_ROLE_ABSOLUTE_POINTER;
 			}
@@ -1015,14 +1008,8 @@ input_attach(
 		source->absolute_y = capabilities->absolute_y.value;
 		source->staged_absolute_x = source->absolute_x;
 		source->staged_absolute_y = source->absolute_y;
-		input->pointer_x = scale_absolute(
-			source->absolute_x,
-			&capabilities->absolute_x,
-			input->display_width);
-		input->pointer_y = scale_absolute(
-			source->absolute_y,
-			&capabilities->absolute_y,
-			input->display_height);
+		input->pointer_x = scale_absolute(source->absolute_x, &capabilities->absolute_x, input->display_width);
+		input->pointer_y = scale_absolute(source->absolute_y, &capabilities->absolute_y, input->display_height);
 	}
 
 	/* Handles the next input_attach decision. */
@@ -1153,30 +1140,18 @@ commit_source(
 		if (source->staged_absolute_x_valid ||
 		    source->staged_absolute_y_valid) {
 			input->pointer_x =
-			    scale_absolute(
-				source->absolute_x,
-				&source->capabilities.absolute_x,
-				input->display_width);
+			    scale_absolute(source->absolute_x, &source->capabilities.absolute_x, input->display_width);
 			input->pointer_y =
-			    scale_absolute(
-				source->absolute_y,
-				&source->capabilities.absolute_y,
-				input->display_height);
+			    scale_absolute(source->absolute_y, &source->capabilities.absolute_y, input->display_height);
 		}
 	}
 
 	/* Handles the next commit_source decision. */
 	if ((source->roles & INPUT_ROLE_RELATIVE_POINTER) !=
 	    0U) {
-		input->pointer_x = apply_relative(
-			input->pointer_x,
-			source->relative_x,
-			input->display_width);
+		input->pointer_x = apply_relative(input->pointer_x, source->relative_x, input->display_width);
 		input->pointer_y =
-		    apply_relative(
-			input->pointer_y,
-			source->relative_y,
-			input->display_height);
+		    apply_relative(input->pointer_y, source->relative_y, input->display_height);
 	}
 	source->relative_x = 0;
 	source->relative_y = 0;
@@ -1242,15 +1217,9 @@ process_event(
 	matches_event = 0;
 	if (event->type == EV_KEY && event->code <= KEY_MAX) {
 		/* Requires key-event support from the source. */
-		if (bit_is_set(
-			source->capabilities.event_bits,
-			EV_MAX,
-			EV_KEY)) {
+		if (bit_is_set(source->capabilities.event_bits, EV_MAX, EV_KEY)) {
 			/* Requires support for the specific key code. */
-			if (bit_is_set(
-				source->capabilities.key_bits,
-				KEY_MAX,
-				event->code))
+			if (bit_is_set(source->capabilities.key_bits, KEY_MAX, event->code))
 				matches_event = 1;
 		}
 	}
@@ -1271,15 +1240,9 @@ process_event(
 	matches_event = 0;
 	if (event->type == EV_REL && event->code <= REL_MAX) {
 		/* Requires relative-event support from the source. */
-		if (bit_is_set(
-			source->capabilities.event_bits,
-			EV_MAX,
-			EV_REL)) {
+		if (bit_is_set(source->capabilities.event_bits, EV_MAX, EV_REL)) {
 			/* Requires support for the specific relative axis. */
-			if (bit_is_set(
-				source->capabilities.relative_bits,
-				REL_MAX,
-				event->code))
+			if (bit_is_set(source->capabilities.relative_bits, REL_MAX, event->code))
 				matches_event = 1;
 		}
 	}
@@ -1303,15 +1266,9 @@ process_event(
 	matches_event = 0;
 	if (event->type == EV_ABS && event->code <= ABS_MAX) {
 		/* Requires absolute-event support from the source. */
-		if (bit_is_set(
-			source->capabilities.event_bits,
-			EV_MAX,
-			EV_ABS)) {
+		if (bit_is_set(source->capabilities.event_bits, EV_MAX, EV_ABS)) {
 			/* Requires support for the specific absolute axis. */
-			if (bit_is_set(
-				source->capabilities.absolute_bits,
-				ABS_MAX,
-				event->code))
+			if (bit_is_set(source->capabilities.absolute_bits, ABS_MAX, event->code))
 				matches_event = 1;
 		}
 	}
@@ -1367,10 +1324,7 @@ input_feed(
 		/* Handles the next input_feed decision. */
 		if (copy_size > byte_count)
 			copy_size = byte_count;
-		memcpy(
-			source->partial_event + source->partial_event_size,
-			cursor,
-			copy_size);
+		memcpy(source->partial_event + source->partial_event_size, cursor, copy_size);
 		source->partial_event_size += copy_size;
 		cursor += copy_size;
 		byte_count -= copy_size;
@@ -1430,10 +1384,7 @@ input_resync(
 		/* Intersects queried state with the source capabilities. */
 		down = bit_is_set(queried, KEY_MAX, code);
 		if (down) {
-			down = bit_is_set(
-				source->capabilities.key_bits,
-				KEY_MAX,
-				code);
+			down = bit_is_set(source->capabilities.key_bits, KEY_MAX, code);
 		}
 
 		/* Handles the next input_resync decision. */
@@ -1453,10 +1404,7 @@ input_resync(
 	/* Refreshes a supported absolute X axis. */
 	if (absolute_x != NULL) {
 		/* Requires the source to expose the absolute X axis. */
-		if (bit_is_set(
-			source->capabilities.absolute_bits,
-			ABS_MAX,
-			ABS_X)) {
+		if (bit_is_set(source->capabilities.absolute_bits, ABS_MAX, ABS_X)) {
 			source->capabilities.absolute_x = *absolute_x;
 			source->absolute_x = absolute_x->value;
 		}
@@ -1465,10 +1413,7 @@ input_resync(
 	/* Refreshes a supported absolute Y axis. */
 	if (absolute_y != NULL) {
 		/* Requires the source to expose the absolute Y axis. */
-		if (bit_is_set(
-			source->capabilities.absolute_bits,
-			ABS_MAX,
-			ABS_Y)) {
+		if (bit_is_set(source->capabilities.absolute_bits, ABS_MAX, ABS_Y)) {
 			source->capabilities.absolute_y = *absolute_y;
 			source->absolute_y = absolute_y->value;
 		}
@@ -1478,14 +1423,12 @@ input_resync(
 	if ((source->roles & INPUT_ROLE_ABSOLUTE_POINTER) !=
 		0U &&
 	    (absolute_x != NULL || absolute_y != NULL)) {
-		input->pointer_x = scale_absolute(
-			source->absolute_x,
-			&source->capabilities.absolute_x,
-			input->display_width);
-		input->pointer_y = scale_absolute(
-			source->absolute_y,
-			&source->capabilities.absolute_y,
-			input->display_height);
+		input->pointer_x = scale_absolute(source->absolute_x,
+						  &source->capabilities.absolute_x,
+						  input->display_width);
+		input->pointer_y = scale_absolute(source->absolute_y,
+						  &source->capabilities.absolute_y,
+						  input->display_height);
 	}
 	source->relative_x = 0;
 	source->relative_y = 0;
@@ -1719,10 +1662,7 @@ source_key_state(
 		/* Checks the optional alternate key code. */
 		if (alternate_code >= 0) {
 			/* Requires source support for the alternate code. */
-			if (bit_is_set(
-				source->capabilities.key_bits,
-				KEY_MAX,
-				(unsigned)alternate_code)) {
+			if (bit_is_set(source->capabilities.key_bits, KEY_MAX, (unsigned)alternate_code)) {
 				supported = 1;
 
 				/* Reports a pressed alternate key. */
@@ -2278,11 +2218,7 @@ measure_text(
 		}
 
 		/* Measures the next printable glyph. */
-		if (!zedbsd_glyph_measure(
-			&backend,
-			codepoint,
-			&glyph_width,
-			&glyph_height))
+		if (!zedbsd_glyph_measure(&backend, codepoint, &glyph_width, &glyph_height))
 			return 0;
 
 		/* Rejects unsupported height or an overflowing line width. */
@@ -2563,32 +2499,20 @@ image_load_bmp(
 		return 0;
 
 	/* Measures the source bitmap. */
-	if (!bmp_measure(
-		data,
-		size,
-		&format,
-		&width,
-		&height,
-		&pixel_size))
+	if (!bmp_measure(data, size, &format, &width, &height, &pixel_size))
 		return 0;
 
 	/* Requires a bounded decoded pixel buffer. */
 	if (pixel_size == 0 || pixel_size > IMAGE_PIXELS_MAX)
 		return 0;
-	entry = malloc(
-		offsetof(struct image_entry, pixels) + pixel_size);
+	entry = malloc(offsetof(struct image_entry, pixels) + pixel_size);
 
 	/* Handles the next image_load_bmp decision. */
 	if (entry == NULL)
 		return 0;
 
 	/* Handles the next image_load_bmp decision. */
-	if (!bmp_decode(
-		data,
-		size,
-		entry->pixels,
-		pixel_size,
-		&entry->image)) {
+	if (!bmp_decode(data, size, entry->pixels, pixel_size, &entry->image)) {
 		free(entry);
 
 		/* Reports the image_load_bmp result. */
@@ -2807,9 +2731,7 @@ parse_layout(
 			return 0;
 
 		/* Rejects a palette end that cannot be represented. */
-		if (add_overflows(
-			layout->palette_offset,
-			(size_t)layout->palette_size * 4U))
+		if (add_overflows(layout->palette_offset, (size_t)layout->palette_size * 4U))
 			return 0;
 
 		/* Computes the validated palette end. */
@@ -3071,9 +2993,7 @@ cfunc_BeUI_initWithHint(
 
 	/* Reads the requested display depth. */
 	if (!get_int_arg(env, 0, &bits_per_pixel)) {
-		noct_error(
-			env,
-			N_TR("BeUI.initWithHint expects 8 or 24 bits per pixel."));
+		noct_error(env, N_TR("BeUI.initWithHint expects 8 or 24 bits per pixel."));
 
 		/* Reports an invalid display depth argument. */
 		return false;
@@ -3081,9 +3001,7 @@ cfunc_BeUI_initWithHint(
 
 	/* Accepts only display depths supported by the public contract. */
 	if (bits_per_pixel != 8 && bits_per_pixel != 24) {
-		noct_error(
-			env,
-			N_TR("BeUI.initWithHint expects 8 or 24 bits per pixel."));
+		noct_error(env, N_TR("BeUI.initWithHint expects 8 or 24 bits per pixel."));
 
 		/* Reports the cfunc_BeUI_initWithHint result. */
 		return false;
@@ -4167,14 +4085,13 @@ cfunc_BeUI_drawImageRegion(
 	}
 
 	/* Draws the requested source region. */
-	if (!draw_image_region(
-		image,
-		(unsigned)source_x,
-		(unsigned)source_y,
-		(unsigned)width,
-		(unsigned)height,
-		(unsigned)x,
-		(unsigned)y)) {
+	if (!draw_image_region(image,
+			       (unsigned)source_x,
+			       (unsigned)source_y,
+			       (unsigned)width,
+			       (unsigned)height,
+			       (unsigned)x,
+			       (unsigned)y)) {
 		noct_error(env, N_TR("BeUI.drawImageRegion failed."));
 
 		/* Reports the cfunc_BeUI_drawImageRegion result. */
@@ -4638,10 +4555,7 @@ zedbsd_display_fill(
 	request.color = color;
 
 	/* Reports the zedbsd_display_fill result. */
-	call_result = ioctl(
-		context->graphics_fd,
-		KERN_GRAPHICS_FILL_RECT,
-		&request) == 0;
+	call_result = ioctl(context->graphics_fd, KERN_GRAPHICS_FILL_RECT, &request) == 0;
 
 	/* Reports the zedbsd_display_fill result. */
 	return call_result;
@@ -5077,9 +4991,7 @@ zedbsd_input_query_capabilities(
 	for (code = 0; code <= EV_MAX; code++) {
 		/* Handles the next zedbsd_input_query_capabilities decision. */
 			if (uapi_bit_is_set(event_bits, code)) {
-				input_capabilities_set_event(
-					capabilities,
-					code);
+				input_capabilities_set_event(capabilities, code);
 			}
 	}
 
@@ -5095,9 +5007,7 @@ zedbsd_input_query_capabilities(
 		for (code = 0; code <= KEY_MAX; code++) {
 			/* Handles the next zedbsd_input_query_capabilities decision. */
 			if (uapi_bit_is_set(key_bits, code)) {
-				input_capabilities_set_key(
-					capabilities,
-					code);
+				input_capabilities_set_key(capabilities, code);
 			}
 		}
 	}
@@ -5116,9 +5026,7 @@ zedbsd_input_query_capabilities(
 		for (code = 0; code <= REL_MAX; code++) {
 			/* Handles the next zedbsd_input_query_capabilities decision. */
 			if (uapi_bit_is_set(relative_bits, code)) {
-				input_capabilities_set_relative(
-					capabilities,
-					code);
+				input_capabilities_set_relative(capabilities, code);
 			}
 		}
 	}
@@ -5143,10 +5051,7 @@ zedbsd_input_query_capabilities(
 
 			/* Handles the next zedbsd_input_query_capabilities decision. */
 			if (ioctl(fd, EVIOCGABS(code), &absolute) == 0) {
-				input_capabilities_set_absolute(
-					capabilities,
-					code,
-					&absolute);
+				input_capabilities_set_absolute(capabilities, code, &absolute);
 			}
 		}
 	}
@@ -5307,11 +5212,7 @@ zedbsd_input_discover(
 		if (zedbsd_input_has_event_name(context, entry->d_name))
 			continue;
 
-		length = snprintf(
-			path,
-			sizeof(path),
-			"/dev/input/%s",
-			entry->d_name);
+		length = snprintf(path, sizeof(path), "/dev/input/%s", entry->d_name);
 
 		/* Handles the next zedbsd_input_discover decision. */
 		if (length < 0 || (size_t)length >= sizeof(path))
@@ -5504,10 +5405,7 @@ zedbsd_pointer_start(
 	    !context->input_initialized)
 		return 0;
 
-	input_set_display(
-		&context->input,
-		display->width,
-		display->height);
+	input_set_display(&context->input, display->width, display->height);
 
 	zedbsd_input_discover(context, 1);
 

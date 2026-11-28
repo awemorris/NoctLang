@@ -819,10 +819,7 @@ beui_measure_text(
 		}
 
 		/* Measures the next printable glyph. */
-		measured = sdl2_glyph_measure(
-			codepoint,
-			&glyph_width,
-			&glyph_height);
+		measured = sdl2_glyph_measure(codepoint, &glyph_width, &glyph_height);
 		if (!measured)
 			return 0;
 
@@ -1118,13 +1115,7 @@ image_load_bmp(
 	}
 
 	/* Measures the BMP before allocating its decoded storage. */
-	measured = bmp_measure(
-		data,
-		size,
-		&format,
-		&width,
-		&height,
-		&pixel_size);
+	measured = bmp_measure(data, size, &format, &width, &height, &pixel_size);
 	if (!measured)
 		return 0;
 
@@ -1410,9 +1401,7 @@ parse_layout(
 			return 0;
 
 		palette_bytes = (size_t)layout->palette_size * 4U;
-		overflows = add_overflows(
-			layout->palette_offset,
-			palette_bytes);
+		overflows = add_overflows(layout->palette_offset, palette_bytes);
 		if (overflows)
 			return 0;
 
@@ -2038,12 +2027,7 @@ cfunc_BeUI_line(
 	}
 
 	/* Draws the validated line. */
-	drawn = beui_line(
-		(unsigned)x0,
-		(unsigned)y0,
-		(unsigned)x1,
-		(unsigned)y1,
-		(uint32_t)color);
+	drawn = beui_line((unsigned)x0, (unsigned)y0, (unsigned)x1, (unsigned)y1, (uint32_t)color);
 	if (!drawn) {
 		noct_error(env, N_TR("BeUI.line failed."));
 		return false;
@@ -2225,11 +2209,7 @@ cfunc_BeUI_textWidth(
 	bool returned;
 
 	/* Measures the first string argument. */
-	measured = measure_text_arg(
-		env,
-		"BeUI.textWidth",
-		&width,
-		&height);
+	measured = measure_text_arg(env, "BeUI.textWidth", &width, &height);
 	if (!measured)
 		return false;
 
@@ -2610,9 +2590,7 @@ cfunc_BeUI_getImageWidth(
 	/* Reads the image handle. */
 	valid = get_int_arg(env, 0, &handle);
 	if (!valid) {
-		noct_error(
-			env,
-			N_TR("BeUI.getImageWidth received an invalid handle."));
+		noct_error(env, N_TR("BeUI.getImageWidth received an invalid handle."));
 		return false;
 	}
 
@@ -2644,9 +2622,7 @@ cfunc_BeUI_getImageHeight(
 	/* Reads the image handle. */
 	valid = get_int_arg(env, 0, &handle);
 	if (!valid) {
-		noct_error(
-			env,
-			N_TR("BeUI.getImageHeight received an invalid handle."));
+		noct_error(env, N_TR("BeUI.getImageHeight received an invalid handle."));
 		return false;
 	}
 
@@ -2992,11 +2968,7 @@ register_int_dictionary(
 							 &scratch,
 							 entries[index].value);
 		if (!registered) {
-			(void)noct_unpin_local(
-				env,
-				2,
-				&dictionary,
-				&scratch);
+			(void)noct_unpin_local(env, 2, &dictionary, &scratch);
 			return false;
 		}
 	}
@@ -3552,10 +3524,7 @@ sdl2_draw_image_common(
 			/* Tests the optional pattern at the destination pixel. */
 			selected = !patterned;
 			if (!selected) {
-				selected = sdl2_pattern_bit(
-					pattern,
-					x + source_x,
-					y + source_y);
+				selected = sdl2_pattern_bit(pattern, x + source_x, y + source_y);
 			}
 
 			/* Copies a pixel selected by the optional pattern. */
@@ -3927,16 +3896,8 @@ sdl2_glyph_draw(
 		for (column = 0; column < 5; column++) {
 			/* Draws one selected compact-font pixel. */
 			if ((rows[row] & (uint8_t)(16U >> column)) != 0) {
-				sdl2_put_pixel(
-					context,
-					x + column + 1,
-					y + row * 2U + 1U,
-					foreground);
-				sdl2_put_pixel(
-					context,
-					x + column + 1,
-					y + row * 2U + 2U,
-					foreground);
+				sdl2_put_pixel(context, x + column + 1, y + row * 2U + 1U, foreground);
+				sdl2_put_pixel(context, x + column + 1, y + row * 2U + 2U, foreground);
 			}
 		}
 	}
