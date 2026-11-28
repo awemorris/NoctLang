@@ -13,6 +13,7 @@
 #include "lir.h"
 #include "hir.h"
 #include "bytecode.h"
+
 #if defined(NOCT_USE_OPTIMIZER)
 #include "fast.h"
 #endif
@@ -27,9 +28,10 @@
 #define NEVER_COME_HERE		0
 #define INVALID_OPCODE		0
 
-/* Debug print */
+/* Debug prints. (if defined) */
 #undef DEBUG_BLOCK_ORDER
-/* DEBUG_DUMP_LIR may be supplied by a diagnostic build. */
+#undef DEBUG_DUMP_LIR
+#undef DEBUG_DUMP_VFOR
 
 /*
  * Target LIR.
@@ -37,8 +39,7 @@
 
 #define BYTECODE_BUF_SIZE	65536
 
-/* Bytecode array. */
-/*static uint8_t bytecode[BYTECODE_BUF_SIZE];*/
+/* Bytecode array. (BYTECODE_BUF_SIZE) */
 static uint8_t *bytecode;
 
 /* Cuurent bytecode length. */
@@ -57,11 +58,16 @@ enum lir_tmp_type_state {
 	LIR_TMP_TYPE_FIXED,
 	LIR_TMP_TYPE_DYNAMIC
 };
+
 static uint8_t tmpvar_type_state[LIR_TMPVAR_MAX];
 static int8_t tmpvar_fixed_type[LIR_TMPVAR_MAX];
-/* A compiler-temp lifetime must record every direct/manual definition before
- * it can contribute a fixed-type fact to a reused frame slot. */
+
+/*
+ * A compiler-temp lifetime must record every direct/manual definition
+ * before it can contribute a fixed-type fact to a reused frame slot.
+ */
 static bool tmpvar_lifetime_noted[LIR_TMPVAR_MAX];
+
 /* Primitive ordinary-local annotations checked at every definition. */
 static int8_t tmpvar_contract_type[LIR_TMPVAR_MAX];
 
@@ -72,10 +78,7 @@ static bool has_fma_ops;
 /* Per-function virtual PBASE allocation IDs (0/1 are currently useful). */
 static uint8_t pbase_hint_next;
 
-/*
- * Typed-op emission state (docs/design/07-typed-ops.md, D-TOP11).
- * Reset per lir_build().
- */
+/* Typed-op emission state. Reset per lir_build(). */
 static int typed_emit_int_count;
 static int typed_emit_float_count;
 static int typed_generic_count;
@@ -123,22 +126,6 @@ static char lir_error_message[1024];
  */
 int lir_optimize_level = 0;
 static bool lir_lineinfo = true;
-
-/*
- * Set the optimization level. (Propagated from NoctConfig; see
- * docs/design/01-abce.md section 3.7.)
- */
-void
-lir_set_optimize_level(int level)
-{
-	lir_optimize_level = level;
-}
-
-void
-lir_set_lineinfo(bool enable)
-{
-	lir_lineinfo = enable;
-}
 
 /*
  * Forward declaration.
@@ -203,61 +190,10 @@ static bool lir_put_materialize_type(int tmpvar, int type);
 static void lir_fatal(const char *msg, ...);
 static void lir_out_of_memory(void);
 static void lir_free_func_body(struct lir_func *func);
-
-/* Encode a declared type for OP_CHECKTYPE. */
-static int
-lir_typecheck_code(
-	int type,
-	int packed_type,
-	bool restricted,
-	bool is_return,
-	bool is_local)
-{
-	int code;
-
-	code = type;
-	if (type == NOCT_VALUE_PACKED &&
-	    packed_type >= 0 && packed_type != NOCT_PACKED_ANY)
-		code = (restricted ? TYPECHECK_RPACKED_BASE :
-			TYPECHECK_PACKED_BASE) + packed_type;
-	if (is_return)
-		code |= TYPECHECK_RETURN_FLAG;
-	if (is_local)
-		code |= TYPECHECK_LOCAL_FLAG;
-	return code;
-}
-
-static struct hir_block *
-lir_root_func(struct hir_block *block)
-{
-	while (block != NULL && block->type != HIR_BLOCK_FUNC)
-		block = block->parent;
-	return block;
-}
-
-static bool
-lir_emit_return_check(struct hir_block *block)
-{
-	struct hir_block *func;
-	int code;
-
-	func = lir_root_func(block);
-	assert(func != NULL);
-	if ((lir_optimize_level < 2 && !func->val.func.is_fast) ||
-	    func->val.func.return_type < 0) {
-		return true;
-	}
-	code = lir_typecheck_code(func->val.func.return_type,
-				  func->val.func.return_packed_type,
-				  false, true, false);
-	if (!lir_put_opcode(OP_CHECKTYPE))
-		return false;
-	if (!lir_put_tmpvar(0))
-		return false;
-	if (!lir_put_imm8((uint8_t)code))
-		return false;
-	return true;
-}
+static int lir_typecheck_code(int type, int packed_type, bool restricted, bool is_return, bool is_local);
+static struct hir_block *lir_root_func(struct hir_block *block);
+static bool lir_emit_return_check(struct hir_block *block);
+static bool lir_ploop_has_control(struct hir_block *loop);
 
 /*
  * Build a LIR function from a HIR function.
@@ -268,6 +204,8 @@ lir_build(
 	struct lir_func **lir_func)
 {
 	struct hir_block *cur_block;
+	struct hir_local *local;
+	uint32_t prefix;
 	uint32_t i;
 
 	assert(hir_func != NULL);
@@ -318,26 +256,24 @@ lir_build(
 	}
 	tmpvar_count = tmpvar_top;
 	tmpvar_local_count = tmpvar_top;
-	memset(tmpvar_type_state, LIR_TMP_TYPE_UNSEEN,
-	       sizeof(tmpvar_type_state));
+	memset(tmpvar_type_state, LIR_TMP_TYPE_UNSEEN, sizeof(tmpvar_type_state));
 	memset(tmpvar_fixed_type, -1, sizeof(tmpvar_fixed_type));
 	memset(tmpvar_contract_type, -1, sizeof(tmpvar_contract_type));
 	memset(tmpvar_lifetime_noted, 0, sizeof(tmpvar_lifetime_noted));
-	{
-		struct hir_local *local = hir_func->val.func.local;
-		while (local != NULL) {
-			if ((lir_optimize_level >= 1 ||
-			     hir_func->val.func.is_fast) &&
-			    !local->is_parameter &&
-			    (local->declared_type == NOCT_VALUE_INT ||
-			     local->declared_type == NOCT_VALUE_LONG ||
-			     local->declared_type == NOCT_VALUE_FLOAT ||
-			     local->declared_type == NOCT_VALUE_DOUBLE))
-				tmpvar_contract_type[local->index] =
-					(int8_t)local->declared_type;
-			lir_note_tmpvar_type(local->index, local->proven_type);
-			local = local->next;
-		}
+
+	/* Note tmpvar types. */
+	local = hir_func->val.func.local;
+	while (local != NULL) {
+		if ((lir_optimize_level >= 1 ||
+		     hir_func->val.func.is_fast) &&
+		    !local->is_parameter &&
+		    (local->declared_type == NOCT_VALUE_INT ||
+		     local->declared_type == NOCT_VALUE_LONG ||
+		     local->declared_type == NOCT_VALUE_FLOAT ||
+		     local->declared_type == NOCT_VALUE_DOUBLE))
+			tmpvar_contract_type[local->index] = (int8_t)local->declared_type;
+		lir_note_tmpvar_type(local->index, local->proven_type);
+		local = local->next;
 	}
 
 	/* Initialize the relocation table. */
@@ -364,6 +300,7 @@ lir_build(
 		}
 	}
 
+	/* Visit the blocks. */
 	cur_block = hir_func->val.func.inner;
 	while (cur_block != NULL) {
 		if (!lir_visit_block(cur_block))
@@ -375,13 +312,13 @@ lir_build(
 		}
 		cur_block = cur_block->succ;
 	}
-	{
-		uint32_t prefix;
 
-		if (!lir_prepend_tmpvar_types(&prefix))
-			return false;
-		patch_block_address(prefix);
-	}
+	/* Prepend tmpvar types. */
+	if (!lir_prepend_tmpvar_types(&prefix))
+		return false;
+
+	/* Patch block addresses. */
+	patch_block_address(prefix);
 
 	/* Make an lir_func. */
 	*lir_func = noct_calloc(1, sizeof(struct lir_func));
@@ -392,6 +329,7 @@ lir_build(
 
 	(*lir_func)->is_fast = false;
 	(*lir_func)->fast_info = NULL;
+
 #if defined(NOCT_USE_OPTIMIZER)
 	(*lir_func)->is_fast = hir_func->val.func.fast_optimized;
 	if ((*lir_func)->is_fast) {
@@ -400,8 +338,7 @@ lir_build(
 			goto fail_func;
 		}
 
-		(*lir_func)->fast_info =
-			fast_info_clone(hir_func->val.func.fast_info);
+		(*lir_func)->fast_info = fast_info_clone(hir_func->val.func.fast_info);
 		if ((*lir_func)->fast_info == NULL) {
 			lir_out_of_memory();
 			goto fail_func;
@@ -474,6 +411,7 @@ lir_build(
 	lir_dump(*lir_func);
 #endif
 
+#if 0
 	/* Typed-op observability (design 07 D-TOP11). */
 	if (getenv("NOCT_TYPED_DEBUG") != NULL) {
 		fprintf(stderr,
@@ -503,6 +441,7 @@ lir_build(
 	}
 
 	return true;
+#endif
 
 fail_func:
 	lir_free_func_body(*lir_func);
@@ -598,8 +537,11 @@ lir_visit_basic_block(
 		stmt = stmt->next;
 	}
 
-	/* A source-level fallthrough has no return operand to prove.  Check
-	   the existing implicit return slot only on that edge. */
+	/*
+	 * A source-level fallthrough has no return operand to prove.
+	 * Check the existing implicit return slot only on that
+	 * edge.
+	 */
 	if (block->succ != NULL && block->succ->type == HIR_BLOCK_END &&
 	    !block->is_return_edge) {
 		if (!lir_emit_return_check(block))
@@ -799,11 +741,14 @@ lir_visit_for_block(
 	assert(block->type == HIR_BLOCK_FOR);
 
 	/* Dispatch by type. */
+#ifdef NOCT_USE_OPTIMIZER
 	if (block->val.for_.is_vector) {
-		/* This is a vectorized strip loop (design 06). */
+		/* This is a vectorized strip loop. */
 		if (!lir_visit_vfor_block(block))
 			return false;
-	} else if (block->val.for_.is_ranged) {
+	} else
+#endif
+	if (block->val.for_.is_ranged) {
 		/* This is a ranged-for loop. */
 		if (!lir_visit_for_range_block(block))
 			return false;
@@ -818,1640 +763,6 @@ lir_visit_for_block(
 	}
 
 	return true;
-}
-
-/*
- * Vectorized strip-loop lowering (docs/design/06-simd.md).
- *
- * The body is the eligible vector grammar (checked by
- * hir_opt_simd.c): a single basic block of "temp = expr" and
- * "PSTORE32/PSTOREF32(sb, i) = expr" statements over homogeneous
- * int32 or float32 constants, invariant locals and temp locals.
- *
- * vreg plan (MUST mirror hir_opt_simd.c's budget computation):
- *   [0 .. nconst)               one per distinct int constant
- *   [nconst .. +ninv)           one per invariant local
- *   [.. +ntemp)                 one per temp local
- *   [.. 8)                      LIFO expression stack
- * TERM operands are consumed directly from their home vregs; only
- * non-term subtree results occupy stack slots.
- */
-
-/* Bytecode owns 16 logical vector registers.  A JIT whose native mapping is
- * smaller consumes OP_VINDEX_HINT before the first vector instruction and
- * selects its direct-scalar vector tier for the whole region. */
-#define VFOR_VREG_MAX		16
-#define VFOR_MAX_CONSTS		8
-#define VFOR_MAX_LOCALS		8
-#define VFOR_CACHE_CANDIDATE_MAX 32
-#define VFOR_CACHE_MAX		4
-
-struct vfor_cache_entry {
-	struct hir_expr *expr;
-	int count;
-	int size;
-	int reg;
-	bool emitted;
-};
-
-struct vfor_plan {
-	struct hir_block *loop;
-	const char *counter;
-	int counter_tmpvar;
-
-	uint32_t consts[VFOR_MAX_CONSTS];	/* int value or float bits */
-	uint8_t const_type[VFOR_MAX_CONSTS];
-	int const_count;
-	const char *inv[VFOR_MAX_LOCALS];
-	uint8_t inv_type[VFOR_MAX_LOCALS];
-	int inv_count;
-	const char *temp[VFOR_MAX_LOCALS];
-	uint8_t temp_type[VFOR_MAX_LOCALS];
-	bool temp_induction[VFOR_MAX_LOCALS];
-	int temp_count;
-	int stack_base;
-	int required_vregs;
-	struct vfor_cache_entry cache_candidate[VFOR_CACHE_CANDIDATE_MAX];
-	int cache_candidate_count;
-	struct vfor_cache_entry cache[VFOR_CACHE_MAX];
-	int cache_count;
-	bool is_float;
-	bool force_scalar;
-	uint8_t native_requirements;
-};
-
-static struct hir_expr *lir_vfor_strip_par(struct hir_expr *e);
-static int lir_vfor_term_vreg(struct vfor_plan *plan, struct hir_expr *e);
-static bool lir_vfor_expr_reads(struct hir_expr *e, const char *sym);
-
-static int
-lir_vfor_local_type(struct vfor_plan *plan, const char *sym)
-{
-	struct hir_block *b = plan->loop;
-	struct hir_local *local;
-	while (b->parent != NULL)
-		b = b->parent;
-	if (b->type != HIR_BLOCK_FUNC)
-		return -1;
-	local = b->val.func.local;
-	while (local != NULL) {
-		if (strcmp(local->symbol, sym) == 0)
-			return local->proven_type;
-		local = local->next;
-	}
-	return -1;
-}
-
-static int
-lir_vfor_expr_type(struct vfor_plan *plan, struct hir_expr *e)
-{
-	int a, b;
-	e = lir_vfor_strip_par(e);
-	switch (e->type) {
-	case HIR_EXPR_TERM:
-	{
-		int i;
-		if (e->val.term.term->type == HIR_TERM_INT)
-			return NOCT_VALUE_INT;
-		if (e->val.term.term->type == HIR_TERM_FLOAT)
-			return NOCT_VALUE_FLOAT;
-		if (e->val.term.term->type == HIR_TERM_SYMBOL) {
-			for (i = 0; i < plan->inv_count; i++)
-				if (strcmp(plan->inv[i],
-					   e->val.term.term->val.symbol) == 0)
-					return plan->inv_type[i];
-			for (i = 0; i < plan->temp_count; i++)
-				if (strcmp(plan->temp[i],
-					   e->val.term.term->val.symbol) == 0)
-					return plan->temp_type[i];
-			return lir_vfor_local_type(plan,
-				e->val.term.term->val.symbol);
-		}
-		return -1;
-	}
-	case HIR_EXPR_PLOAD32:
-	case HIR_EXPR_PGATHER32: return NOCT_VALUE_INT;
-	case HIR_EXPR_PLOADF32: return NOCT_VALUE_FLOAT;
-	case HIR_EXPR_VINDUCTF32: return NOCT_VALUE_FLOAT;
-	case HIR_EXPR_CALL:
-		return hir_get_intrinsic_call(e) == HIR_INTRINSIC_INT_FROM ?
-			NOCT_VALUE_INT : NOCT_VALUE_FLOAT;
-	case HIR_EXPR_SELECT:
-		return lir_vfor_expr_type(plan, e->val.select.if_true);
-	case HIR_EXPR_PLUS:
-	case HIR_EXPR_MINUS:
-	case HIR_EXPR_MUL:
-	case HIR_EXPR_DIV:
-		a = lir_vfor_expr_type(plan, e->val.binary.expr[0]);
-		b = lir_vfor_expr_type(plan, e->val.binary.expr[1]);
-		return a == NOCT_VALUE_FLOAT || b == NOCT_VALUE_FLOAT ?
-			NOCT_VALUE_FLOAT : NOCT_VALUE_INT;
-	default:
-		return NOCT_VALUE_INT;
-	}
-}
-
-static struct hir_expr *
-lir_vfor_strip_par(struct hir_expr *e)
-{
-	while (e->type == HIR_EXPR_PAR)
-		e = e->val.unary.expr;
-	return e;
-}
-
-/* Structural equality for the pure vector-expression grammar. */
-static bool
-lir_vfor_expr_equal(struct hir_expr *a, struct hir_expr *b)
-{
-	a = lir_vfor_strip_par(a);
-	b = lir_vfor_strip_par(b);
-	if (a->type != b->type)
-		return false;
-	switch (a->type) {
-	case HIR_EXPR_TERM:
-		if (a->val.term.term->type != b->val.term.term->type)
-			return false;
-		switch (a->val.term.term->type) {
-		case HIR_TERM_INT:
-			return a->val.term.term->val.i == b->val.term.term->val.i;
-		case HIR_TERM_FLOAT:
-			return memcmp(&a->val.term.term->val.f,
-				      &b->val.term.term->val.f,
-				      sizeof(float)) == 0;
-		case HIR_TERM_SYMBOL:
-			return strcmp(a->val.term.term->val.symbol,
-				      b->val.term.term->val.symbol) == 0;
-		default:
-			return false;
-		}
-	case HIR_EXPR_CALL:
-		return hir_get_intrinsic_call(a) == hir_get_intrinsic_call(b) &&
-		       a->val.call.arg_count == 1 && b->val.call.arg_count == 1 &&
-		       lir_vfor_expr_equal(a->val.call.arg[0], b->val.call.arg[0]);
-	case HIR_EXPR_SELECT:
-		return lir_vfor_expr_equal(a->val.select.cond,
-					   b->val.select.cond) &&
-		       lir_vfor_expr_equal(a->val.select.if_true,
-					   b->val.select.if_true) &&
-		       lir_vfor_expr_equal(a->val.select.if_false,
-					   b->val.select.if_false);
-	case HIR_EXPR_PGATHER32:
-		return lir_vfor_expr_equal(a->val.gather.base,
-					    b->val.gather.base) &&
-		       lir_vfor_expr_equal(a->val.gather.length,
-					    b->val.gather.length) &&
-		       lir_vfor_expr_equal(a->val.gather.index,
-					    b->val.gather.index);
-	case HIR_EXPR_PLOAD32:
-	case HIR_EXPR_PLOADF32:
-	case HIR_EXPR_LT:
-	case HIR_EXPR_LTE:
-	case HIR_EXPR_GT:
-	case HIR_EXPR_GTE:
-	case HIR_EXPR_EQ:
-	case HIR_EXPR_NEQ:
-	case HIR_EXPR_PLUS:
-	case HIR_EXPR_MINUS:
-	case HIR_EXPR_MUL:
-	case HIR_EXPR_DIV:
-	case HIR_EXPR_AND:
-	case HIR_EXPR_OR:
-	case HIR_EXPR_XOR:
-	case HIR_EXPR_SHL:
-	case HIR_EXPR_SHR:
-		return lir_vfor_expr_equal(a->val.binary.expr[0],
-					    b->val.binary.expr[0]) &&
-		       lir_vfor_expr_equal(a->val.binary.expr[1],
-					    b->val.binary.expr[1]);
-	default:
-		return false;
-	}
-}
-
-static int
-lir_vfor_expr_size(struct hir_expr *e)
-{
-	e = lir_vfor_strip_par(e);
-	switch (e->type) {
-	case HIR_EXPR_TERM:
-		return 1;
-	case HIR_EXPR_CALL:
-		return 1 + lir_vfor_expr_size(e->val.call.arg[0]);
-	case HIR_EXPR_SELECT:
-		return 1 + lir_vfor_expr_size(e->val.select.cond) +
-			lir_vfor_expr_size(e->val.select.if_true) +
-			lir_vfor_expr_size(e->val.select.if_false);
-	case HIR_EXPR_PGATHER32:
-		return 1 + lir_vfor_expr_size(e->val.gather.index);
-	case HIR_EXPR_VINDUCTF32:
-		return 1;
-	default:
-		return 1 + lir_vfor_expr_size(e->val.binary.expr[0]) +
-			lir_vfor_expr_size(e->val.binary.expr[1]);
-	}
-}
-
-static bool
-lir_vfor_cache_eligible(struct vfor_plan *plan, struct hir_expr *e)
-{
-	e = lir_vfor_strip_par(e);
-	if (e->type == HIR_EXPR_PLOAD32 || e->type == HIR_EXPR_PLOADF32)
-		return true;
-	if (e->type == HIR_EXPR_CALL)
-		return hir_get_intrinsic_call(e) == HIR_INTRINSIC_INT_FROM ||
-		       hir_get_intrinsic_call(e) == HIR_INTRINSIC_FLOAT_FROM;
-	return (e->type == HIR_EXPR_PLUS || e->type == HIR_EXPR_MINUS ||
-		e->type == HIR_EXPR_MUL || e->type == HIR_EXPR_DIV) &&
-	       lir_vfor_expr_type(plan, e) == NOCT_VALUE_FLOAT;
-}
-
-static bool
-lir_vfor_cache_reads_body_temp(struct vfor_plan *plan, struct hir_expr *e)
-{
-	int i;
-	for (i = 0; i < plan->temp_count; i++) {
-		/* Caches are materialized at the loop header, before body-local
-		 * assignments.  Hoisting any expression that reads such a home is
-		 * invalid, not only the visibly stateful induction case. */
-		if (lir_vfor_expr_reads(e, plan->temp[i]))
-			return true;
-	}
-	return false;
-}
-
-static void
-lir_vfor_cache_collect(struct vfor_plan *plan, struct hir_expr *e)
-{
-	int i;
-
-	e = lir_vfor_strip_par(e);
-	if (lir_vfor_cache_eligible(plan, e)) {
-		for (i = 0; i < plan->cache_candidate_count; i++) {
-			if (lir_vfor_expr_equal(plan->cache_candidate[i].expr, e)) {
-				plan->cache_candidate[i].count++;
-				break;
-			}
-		}
-		if (i == plan->cache_candidate_count &&
-		    i < VFOR_CACHE_CANDIDATE_MAX) {
-			plan->cache_candidate[i].expr = e;
-			plan->cache_candidate[i].count = 1;
-			plan->cache_candidate[i].size = lir_vfor_expr_size(e);
-			plan->cache_candidate_count++;
-		}
-	}
-	switch (e->type) {
-	case HIR_EXPR_TERM:
-		break;
-	case HIR_EXPR_CALL:
-		lir_vfor_cache_collect(plan, e->val.call.arg[0]);
-		break;
-	case HIR_EXPR_SELECT:
-		lir_vfor_cache_collect(plan, e->val.select.cond);
-		lir_vfor_cache_collect(plan, e->val.select.if_true);
-		lir_vfor_cache_collect(plan, e->val.select.if_false);
-		break;
-	case HIR_EXPR_PGATHER32:
-		lir_vfor_cache_collect(plan, e->val.gather.index);
-		break;
-	case HIR_EXPR_VINDUCTF32:
-		break;
-	default:
-		lir_vfor_cache_collect(plan, e->val.binary.expr[0]);
-		lir_vfor_cache_collect(plan, e->val.binary.expr[1]);
-		break;
-	}
-}
-
-/* Count occurrences of needle in the same pure-expression walk used by
- * cache collection.  Once a selected parent is materialized, all but one of
- * its repeated evaluations disappear; this lets cache ranking charge that
- * saving to nested candidates instead of selecting both parent and child. */
-static int
-lir_vfor_expr_occurrences(struct hir_expr *haystack, struct hir_expr *needle)
-{
-	haystack = lir_vfor_strip_par(haystack);
-	needle = lir_vfor_strip_par(needle);
-	if (lir_vfor_expr_equal(haystack, needle))
-		return 1;
-	switch (haystack->type) {
-	case HIR_EXPR_TERM:
-	case HIR_EXPR_VINDUCTF32:
-		return 0;
-	case HIR_EXPR_CALL:
-		return lir_vfor_expr_occurrences(haystack->val.call.arg[0], needle);
-	case HIR_EXPR_SELECT:
-		return lir_vfor_expr_occurrences(haystack->val.select.cond, needle) +
-		       lir_vfor_expr_occurrences(haystack->val.select.if_true, needle) +
-		       lir_vfor_expr_occurrences(haystack->val.select.if_false, needle);
-	case HIR_EXPR_PGATHER32:
-		return lir_vfor_expr_occurrences(haystack->val.gather.index, needle);
-	default:
-		return lir_vfor_expr_occurrences(haystack->val.binary.expr[0], needle) +
-		       lir_vfor_expr_occurrences(haystack->val.binary.expr[1], needle);
-	}
-}
-
-static int
-lir_vfor_cached_reg(struct vfor_plan *plan, struct hir_expr *e)
-{
-	int i;
-	for (i = 0; i < plan->cache_count; i++) {
-		if (plan->cache[i].emitted &&
-		    lir_vfor_expr_equal(plan->cache[i].expr, e))
-			return plan->cache[i].reg;
-	}
-	return -1;
-}
-
-static int
-lir_vfor_physical_reg(struct vfor_plan *plan, int reg)
-{
-	UNUSED_PARAMETER(plan);
-	if (reg >= 0 && reg < VFOR_VREG_MAX)
-		return reg;
-	return -1;
-}
-
-/* Map a TERM to its home vreg (const or local). */
-static int
-lir_vfor_term_vreg(struct vfor_plan *plan, struct hir_expr *e)
-{
-	struct hir_term *t = e->val.term.term;
-	int i;
-
-	if (t->type == HIR_TERM_INT || t->type == HIR_TERM_FLOAT) {
-		uint32_t bits;
-		int type = t->type == HIR_TERM_INT ?
-			NOCT_VALUE_INT : NOCT_VALUE_FLOAT;
-		if (t->type == HIR_TERM_INT)
-			bits = (uint32_t)t->val.i;
-		else
-			memcpy(&bits, &t->val.f, sizeof(bits));
-		for (i = 0; i < plan->const_count; i++) {
-			if (plan->consts[i] == bits && plan->const_type[i] == type)
-				return i;
-		}
-		return -1;
-	}
-	if (t->type == HIR_TERM_SYMBOL) {
-		for (i = 0; i < plan->inv_count; i++) {
-			if (strcmp(plan->inv[i], t->val.symbol) == 0)
-				return plan->const_count + i;
-		}
-		for (i = 0; i < plan->temp_count; i++) {
-			if (strcmp(plan->temp[i], t->val.symbol) == 0)
-				return plan->const_count + plan->inv_count + i;
-		}
-	}
-	return -1;
-}
-
-static int
-lir_vfor_value_vreg(struct vfor_plan *plan, struct hir_expr *e)
-{
-	e = lir_vfor_strip_par(e);
-	if (e->type == HIR_EXPR_TERM)
-		return lir_vfor_term_vreg(plan, e);
-	return lir_vfor_cached_reg(plan, e);
-}
-
-static int lir_vfor_scratch_need(struct vfor_plan *plan,
-				 struct hir_expr *e);
-
-/* Select A*B+C for the O3-only fused operation.  For two products the
-   cheaper product to materialize as C is selected by the scratch model. */
-static bool
-lir_vfor_fma_parts(struct vfor_plan *plan, struct hir_expr *e,
-		   struct hir_expr **a, struct hir_expr **b,
-		   struct hir_expr **c)
-{
-	struct hir_expr *l;
-	struct hir_expr *r;
-	bool lm, rm;
-
-	e = lir_vfor_strip_par(e);
-	if (lir_optimize_level < 3 || e->type != HIR_EXPR_PLUS ||
-	    lir_vfor_expr_type(plan, e) != NOCT_VALUE_FLOAT)
-		return false;
-	l = lir_vfor_strip_par(e->val.binary.expr[0]);
-	r = lir_vfor_strip_par(e->val.binary.expr[1]);
-	lm = l->type == HIR_EXPR_MUL &&
-		lir_vfor_expr_type(plan, l) == NOCT_VALUE_FLOAT;
-	rm = r->type == HIR_EXPR_MUL &&
-		lir_vfor_expr_type(plan, r) == NOCT_VALUE_FLOAT;
-	if (!lm && !rm)
-		return false;
-	if (lm && rm && lir_vfor_scratch_need(plan, l) <
-			lir_vfor_scratch_need(plan, r)) {
-		/* Keep the more expensive product as the fused multiplication. */
-		*a = lir_vfor_strip_par(r->val.binary.expr[0]);
-		*b = lir_vfor_strip_par(r->val.binary.expr[1]);
-		*c = l;
-	} else if (lm) {
-		*a = lir_vfor_strip_par(l->val.binary.expr[0]);
-		*b = lir_vfor_strip_par(l->val.binary.expr[1]);
-		*c = r;
-	} else {
-		*a = lir_vfor_strip_par(r->val.binary.expr[0]);
-		*b = lir_vfor_strip_par(r->val.binary.expr[1]);
-		*c = l;
-	}
-	return true;
-}
-
-/* Scratch slots for simultaneously resident multiplication operands. */
-static int
-lir_vfor_fma_factor_need(struct vfor_plan *plan,
-			 struct hir_expr *a, struct hir_expr *b)
-{
-	int an, bn, ab, ba;
-	bool av, bv;
-
-	av = lir_vfor_value_vreg(plan, a) >= 0;
-	bv = lir_vfor_value_vreg(plan, b) >= 0;
-	if (av && bv)
-		return 0;
-	an = lir_vfor_scratch_need(plan, a);
-	bn = lir_vfor_scratch_need(plan, b);
-	if (av)
-		return 1 + bn;
-	if (bv)
-		return 1 + an;
-	ab = 1 + an > 2 + bn ? 1 + an : 2 + bn;
-	ba = 1 + bn > 2 + an ? 1 + bn : 2 + an;
-	return ab < ba ? ab : ba;
-}
-
-/* Number of scratch vregs needed in addition to the destination.  Cached
-   values and terms are already resident.  This mirrors lir_vfor_expr(). */
-static int
-lir_vfor_scratch_need(struct vfor_plan *plan, struct hir_expr *e)
-{
-	struct hir_expr *l;
-	struct hir_expr *r;
-	struct hir_expr *fa;
-	struct hir_expr *fb;
-	struct hir_expr *fc;
-	int ln, rn;
-	int cn, fn;
-	bool lv, rv;
-
-	e = lir_vfor_strip_par(e);
-	if (e->type == HIR_EXPR_TERM || lir_vfor_cached_reg(plan, e) >= 0)
-		return 0;
-	if (lir_vfor_fma_parts(plan, e, &fa, &fb, &fc)) {
-		cn = lir_vfor_scratch_need(plan, fc);
-		fn = lir_vfor_fma_factor_need(plan, fa, fb);
-		return cn > fn ? cn : fn;
-	}
-	switch (e->type) {
-	case HIR_EXPR_PLOAD32:
-	case HIR_EXPR_PLOADF32:
-	case HIR_EXPR_VINDUCTF32:
-		return 0;
-	case HIR_EXPR_PGATHER32:
-		return lir_vfor_scratch_need(plan, e->val.gather.index);
-	case HIR_EXPR_CALL:
-		return lir_vfor_scratch_need(plan, e->val.call.arg[0]);
-	case HIR_EXPR_SELECT:
-	{
-		int cn = lir_vfor_scratch_need(plan, e->val.select.cond);
-		int tn = 1 + lir_vfor_scratch_need(plan,
-						 e->val.select.if_true);
-		int fn2 = 2 + lir_vfor_scratch_need(plan,
-						  e->val.select.if_false);
-		int need = cn > tn ? cn : tn;
-		return need > fn2 ? need : fn2;
-	}
-	case HIR_EXPR_LT:
-	case HIR_EXPR_LTE:
-	case HIR_EXPR_GT:
-	case HIR_EXPR_GTE:
-	case HIR_EXPR_EQ:
-	case HIR_EXPR_NEQ:
-		ln = lir_vfor_scratch_need(plan, e->val.binary.expr[0]);
-		rn = 1 + lir_vfor_scratch_need(plan, e->val.binary.expr[1]);
-		return ln > rn ? ln : rn;
-	case HIR_EXPR_SHL:
-	case HIR_EXPR_SHR:
-		return lir_vfor_scratch_need(plan, e->val.binary.expr[0]);
-	default:
-		break;
-	}
-	l = lir_vfor_strip_par(e->val.binary.expr[0]);
-	r = lir_vfor_strip_par(e->val.binary.expr[1]);
-	lv = lir_vfor_value_vreg(plan, l) >= 0;
-	rv = lir_vfor_value_vreg(plan, r) >= 0;
-	ln = lir_vfor_scratch_need(plan, l);
-	rn = lir_vfor_scratch_need(plan, r);
-	if (lv && rv)
-		return 0;
-	if (!lv && rv)
-		return ln;
-	if (lv && !rv) {
-		if (e->type != HIR_EXPR_MINUS && e->type != HIR_EXPR_DIV)
-			return rn;
-		return 1 + rn;
-	}
-	return ln > 1 + rn ? ln : 1 + rn;
-}
-
-static bool
-lir_vfor_plan_fits(struct vfor_plan *plan, struct hir_block *block,
-		   int home_count)
-{
-	struct hir_stmt *stmt;
-	int i;
-	int need;
-	int peak;
-
-	plan->stack_base = home_count + plan->cache_count;
-	if (plan->stack_base > VFOR_VREG_MAX)
-		return false;
-	peak = plan->stack_base;
-	for (i = 0; i < plan->cache_count; i++) {
-		plan->cache[i].reg = home_count + i;
-		plan->cache[i].emitted = false;
-	}
-	/* A cache may consume only caches materialized before it. */
-	for (i = 0; i < plan->cache_count; i++) {
-		need = lir_vfor_scratch_need(plan, plan->cache[i].expr);
-		if (need > 0 && plan->stack_base + need > VFOR_VREG_MAX)
-			return false;
-		if (plan->stack_base + need > peak)
-			peak = plan->stack_base + need;
-		plan->cache[i].emitted = true;
-	}
-	for (stmt = block->val.for_.inner->val.basic.stmt_list;
-	     stmt != NULL; stmt = stmt->next) {
-		struct hir_expr *rhs = lir_vfor_strip_par(stmt->rhs);
-		need = lir_vfor_scratch_need(plan, rhs);
-		if (stmt->lhs->type == HIR_EXPR_TERM) {
-			const char *sym = stmt->lhs->val.term.term->val.symbol;
-			if (lir_vfor_expr_reads(stmt->rhs, sym))
-				need++;
-			if (need > 0 && plan->stack_base + need >
-			    VFOR_VREG_MAX)
-				return false;
-			if (plan->stack_base + need > peak)
-				peak = plan->stack_base + need;
-		} else if (rhs->type != HIR_EXPR_TERM) {
-			/* The store value itself occupies stack_base. */
-			if (plan->stack_base + 1 + need > VFOR_VREG_MAX)
-				return false;
-			if (plan->stack_base + 1 + need > peak)
-				peak = plan->stack_base + 1 + need;
-			if (stmt->lhs->type == HIR_EXPR_PMASKSTORE32) {
-				int mn = lir_vfor_scratch_need(plan,
-					stmt->lhs->val.mask_store.mask);
-				/* value in stack_base, mask in stack_base+1 */
-				if (plan->stack_base + 2 + mn > VFOR_VREG_MAX)
-					return false;
-				if (plan->stack_base + 2 + mn > peak)
-					peak = plan->stack_base + 2 + mn;
-			}
-		}
-	}
-	for (i = 0; i < plan->cache_count; i++)
-		plan->cache[i].emitted = false;
-	plan->required_vregs = peak > 0 ? peak : 1;
-	return true;
-}
-
-/* Plan collection walk (mirror of hir_opt_simd.c's collection). */
-static bool
-lir_vfor_collect(struct vfor_plan *plan, struct hir_expr *e)
-{
-	int i;
-
-	switch (e->type) {
-	case HIR_EXPR_TERM:
-		if (e->val.term.term->type == HIR_TERM_INT ||
-		    e->val.term.term->type == HIR_TERM_FLOAT) {
-			uint32_t v;
-			int type = e->val.term.term->type == HIR_TERM_FLOAT ?
-				NOCT_VALUE_FLOAT : NOCT_VALUE_INT;
-			if (type == NOCT_VALUE_FLOAT)
-				memcpy(&v, &e->val.term.term->val.f, sizeof(v));
-			else
-				v = (uint32_t)e->val.term.term->val.i;
-			for (i = 0; i < plan->const_count; i++) {
-				if (plan->consts[i] == v &&
-				    plan->const_type[i] == type)
-					return true;
-			}
-			if (plan->const_count >= VFOR_MAX_CONSTS)
-				return false;
-			plan->consts[plan->const_count] = v;
-			plan->const_type[plan->const_count++] = (uint8_t)type;
-			return true;
-		}
-		if (e->val.term.term->type == HIR_TERM_SYMBOL) {
-			const char *sym = e->val.term.term->val.symbol;
-			for (i = 0; i < plan->temp_count; i++) {
-				if (strcmp(plan->temp[i], sym) == 0)
-					return true;
-			}
-			for (i = 0; i < plan->inv_count; i++) {
-				if (strcmp(plan->inv[i], sym) == 0)
-					return true;
-			}
-			if (plan->inv_count >= VFOR_MAX_LOCALS)
-				return false;
-			plan->inv[plan->inv_count] = sym;
-			plan->inv_type[plan->inv_count++] =
-				(uint8_t)lir_vfor_local_type(plan, sym);
-			return true;
-		}
-		return false;
-	case HIR_EXPR_PAR:
-		return lir_vfor_collect(plan, e->val.unary.expr);
-	case HIR_EXPR_CALL:
-		return e->val.call.arg_count == 1 &&
-		       lir_vfor_collect(plan, e->val.call.arg[0]);
-	case HIR_EXPR_SELECT:
-		return lir_vfor_collect(plan, e->val.select.cond) &&
-		       lir_vfor_collect(plan, e->val.select.if_true) &&
-		       lir_vfor_collect(plan, e->val.select.if_false);
-	case HIR_EXPR_PLOAD32:
-	case HIR_EXPR_PLOADF32:
-		/* Base local + bare-counter index: no vreg operands. */
-		return true;
-	case HIR_EXPR_PGATHER32:
-		plan->force_scalar = true;
-		plan->native_requirements |= VINDEX_REQUIRE_GATHER;
-		return lir_vfor_collect(plan, e->val.gather.index);
-	case HIR_EXPR_VINDUCTF32:
-		plan->force_scalar = true;
-		plan->native_requirements |= VINDEX_REQUIRE_INDUCT;
-		/* state/step are scalar tmpvars encoded directly in the opcode */
-		return true;
-	case HIR_EXPR_SHL:
-	case HIR_EXPR_SHR:
-		/* The count is an immediate, not a vector operand. */
-		return lir_vfor_collect(plan, e->val.binary.expr[0]);
-	default:
-		if (!lir_vfor_collect(plan, e->val.binary.expr[0]))
-			return false;
-		return lir_vfor_collect(plan, e->val.binary.expr[1]);
-	}
-}
-
-/* Emit one vector opcode with mixed u16/imm8 operands. */
-static bool
-lir_vfor_put3(int op, int a_is_imm8, int a, int b_is_imm8, int b,
-	      int c_is_imm8, int c, int c_present)
-{
-	if (!lir_put_opcode((uint8_t)op))
-		return false;
-	if (a_is_imm8) {
-		if (!lir_put_imm8((uint8_t)a))
-			return false;
-	} else {
-		if (!lir_put_tmpvar((uint16_t)a))
-			return false;
-	}
-	if (b_is_imm8) {
-		if (!lir_put_imm8((uint8_t)b))
-			return false;
-	} else {
-		if (!lir_put_tmpvar((uint16_t)b))
-			return false;
-	}
-	if (!c_present)
-		return true;
-	if (c_is_imm8) {
-		if (!lir_put_imm8((uint8_t)c))
-			return false;
-	} else {
-		if (!lir_put_tmpvar((uint16_t)c))
-			return false;
-	}
-	return true;
-}
-
-/* Does the expression read the given symbol anywhere? */
-static bool
-lir_vfor_expr_reads(struct hir_expr *e, const char *sym)
-{
-	switch (e->type) {
-	case HIR_EXPR_TERM:
-		return e->val.term.term->type == HIR_TERM_SYMBOL &&
-			strcmp(e->val.term.term->val.symbol, sym) == 0;
-	case HIR_EXPR_PAR:
-		return lir_vfor_expr_reads(e->val.unary.expr, sym);
-	case HIR_EXPR_CALL:
-	{
-		uint32_t i;
-		for (i = 0; i < e->val.call.arg_count; i++) {
-			if (lir_vfor_expr_reads(e->val.call.arg[i], sym))
-				return true;
-		}
-		return false;
-	}
-	case HIR_EXPR_SELECT:
-		return lir_vfor_expr_reads(e->val.select.cond, sym) ||
-		       lir_vfor_expr_reads(e->val.select.if_true, sym) ||
-		       lir_vfor_expr_reads(e->val.select.if_false, sym);
-	case HIR_EXPR_PGATHER32:
-		return lir_vfor_expr_reads(e->val.gather.index, sym);
-	case HIR_EXPR_VINDUCTF32:
-		return lir_vfor_expr_reads(e->val.binary.expr[1], sym);
-	case HIR_EXPR_PLOAD32:
-	case HIR_EXPR_PLOADF32:
-		return false;
-	default:
-		return lir_vfor_expr_reads(e->val.binary.expr[0], sym) ||
-			lir_vfor_expr_reads(e->val.binary.expr[1], sym);
-	}
-}
-
-static bool lir_vfor_expr(struct vfor_plan *plan, int dst, int sp,
-			  struct hir_expr *e);
-
-static int
-lir_vfor_compare_predicate(int hir_type)
-{
-	switch (hir_type) {
-	case HIR_EXPR_EQ:  return VCMP_EQ;
-	case HIR_EXPR_NEQ: return VCMP_NE;
-	case HIR_EXPR_LT:  return VCMP_LT;
-	case HIR_EXPR_LTE: return VCMP_LE;
-	case HIR_EXPR_GT:  return VCMP_GT;
-	case HIR_EXPR_GTE: return VCMP_GE;
-	default:           return -1;
-	}
-}
-
-/* Recognize the signed clamp shapes produced by transactional if-conversion.
- * Keep this target-independent: the source has signed Noct ints even though
- * the reference C kernel happens to use unsigned pixel intermediates. */
-static bool
-lir_vfor_select_minmax(struct vfor_plan *plan, struct hir_expr *e,
-			int *op, struct hir_expr **x, struct hir_expr **bound)
-{
-	struct hir_expr *cond;
-	struct hir_expr *l;
-	struct hir_expr *r;
-	struct hir_expr *t;
-	struct hir_expr *f;
-
-	if (e->type != HIR_EXPR_SELECT)
-		return false;
-	cond = lir_vfor_strip_par(e->val.select.cond);
-	if (cond->type != HIR_EXPR_LT && cond->type != HIR_EXPR_GT)
-		return false;
-	l = lir_vfor_strip_par(cond->val.binary.expr[0]);
-	r = lir_vfor_strip_par(cond->val.binary.expr[1]);
-	t = lir_vfor_strip_par(e->val.select.if_true);
-	f = lir_vfor_strip_par(e->val.select.if_false);
-	if (lir_vfor_expr_type(plan, l) != NOCT_VALUE_INT ||
-	    lir_vfor_expr_type(plan, r) != NOCT_VALUE_INT ||
-	    lir_vfor_expr_type(plan, t) != NOCT_VALUE_INT ||
-	    lir_vfor_expr_type(plan, f) != NOCT_VALUE_INT)
-		return false;
-
-	/* x > C ? C : x, or C < x ? C : x */
-	if ((cond->type == HIR_EXPR_GT &&
-	     lir_vfor_expr_equal(t, r) && lir_vfor_expr_equal(f, l)) ||
-	    (cond->type == HIR_EXPR_LT &&
-	     lir_vfor_expr_equal(t, l) && lir_vfor_expr_equal(f, r))) {
-		*op = OP_VMINS32X4;
-		*x = f;
-		*bound = t;
-		return true;
-	}
-
-	/* x < C ? C : x, or C > x ? C : x */
-	if ((cond->type == HIR_EXPR_LT &&
-	     lir_vfor_expr_equal(t, r) && lir_vfor_expr_equal(f, l)) ||
-	    (cond->type == HIR_EXPR_GT &&
-	     lir_vfor_expr_equal(t, l) && lir_vfor_expr_equal(f, r))) {
-		*op = OP_VMAXS32X4;
-		*x = f;
-		*bound = t;
-		return true;
-	}
-	return false;
-}
-
-static bool
-lir_vfor_emit_fma(struct vfor_plan *plan, int dst, int sp,
-		  struct hir_expr *e)
-{
-	struct hir_expr *a;
-	struct hir_expr *b;
-	struct hir_expr *c;
-	struct hir_expr *tmp;
-	int va, vb;
-	int an, bn, ab, ba;
-
-	if (!lir_vfor_fma_parts(plan, e, &a, &b, &c))
-		return false;
-	if (!lir_vfor_expr(plan, dst, sp, c))
-		return false;
-	va = lir_vfor_value_vreg(plan, a);
-	vb = lir_vfor_value_vreg(plan, b);
-	if (va < 0 && vb < 0) {
-		an = lir_vfor_scratch_need(plan, a);
-		bn = lir_vfor_scratch_need(plan, b);
-		ab = 1 + an > 2 + bn ? 1 + an : 2 + bn;
-		ba = 1 + bn > 2 + an ? 1 + bn : 2 + an;
-		if (ba < ab) {
-			tmp = a; a = b; b = tmp;
-		}
-	}
-	va = lir_vfor_value_vreg(plan, a);
-	if (va < 0) {
-		va = lir_vfor_physical_reg(plan, sp);
-		if (va < 0) {
-			lir_fatal(N_TR("SIMD FMA: vreg stack overflow."));
-			return false;
-		}
-		if (!lir_vfor_expr(plan, va, sp + 1, a))
-			return false;
-		sp++;
-	}
-	vb = lir_vfor_value_vreg(plan, b);
-	if (vb < 0) {
-		vb = lir_vfor_physical_reg(plan, sp);
-		if (vb < 0) {
-			lir_fatal(N_TR("SIMD FMA: vreg stack overflow."));
-			return false;
-		}
-		if (!lir_vfor_expr(plan, vb, sp + 1, b))
-			return false;
-	}
-	if (!lir_put_opcode(OP_VFMAF32X4) ||
-	    !lir_put_imm8((uint8_t)dst) ||
-	    !lir_put_imm8((uint8_t)va) ||
-	    !lir_put_imm8((uint8_t)vb) ||
-	    !lir_put_imm8((uint8_t)dst))
-		return false;
-	return true;
-}
-
-/*
- * Evaluate a vector expression into dst (always a stack slot or a
- * destination the expression provably does not read; the statement
- * lowering guarantees this).  sp = first free stack vreg.  The
- * strategy and its slot-need formula MUST mirror hir_opt_simd.c's
- * simd_check_expr(): non-term left operands (and, for commutative
- * ops, lone non-term right operands) are built in the destination
- * itself; only a second concurrent subtree takes a stack slot.
- */
-static bool
-lir_vfor_expr(struct vfor_plan *plan, int dst, int sp, struct hir_expr *e)
-{
-	int op;
-	int cached;
-
-	e = lir_vfor_strip_par(e);
-	dst = lir_vfor_physical_reg(plan, dst);
-	if (dst < 0) {
-		lir_fatal(N_TR("SIMD: vreg stack overflow."));
-		return false;
-	}
-	cached = lir_vfor_cached_reg(plan, e);
-	if (cached >= 0) {
-		if (cached == dst)
-			return true;
-		return lir_vfor_put3(OP_VMOV128, 1, dst, 1, cached, 0, 0, 0);
-	}
-
-	switch (e->type) {
-	case HIR_EXPR_TERM:
-	{
-		int src = lir_vfor_term_vreg(plan, e);
-		if (src < 0) {
-			lir_fatal(N_TR("SIMD: unplanned term."));
-			return false;
-		}
-		if (src == dst)
-			return true;
-		return lir_vfor_put3(OP_VMOV128, 1, dst, 1, src, 0, 0, 0);
-	}
-	case HIR_EXPR_PLOAD32:
-	case HIR_EXPR_PLOADF32:
-	{
-		int base_tmpvar = lir_get_local_index(plan->loop,
-			e->val.binary.expr[0]->val.term.term->val.symbol);
-		return lir_vfor_put3(e->type == HIR_EXPR_PLOADF32 ?
-				     OP_VLOADF32X4 : OP_VLOADI32X4,
-				     1, dst,
-				     0, base_tmpvar,
-				     0, plan->counter_tmpvar, 1);
-	}
-	case HIR_EXPR_PGATHER32:
-	{
-		int base = lir_get_local_index(plan->loop,
-			e->val.gather.base->val.term.term->val.symbol);
-		int plen = lir_get_local_index(plan->loop,
-			e->val.gather.length->val.term.term->val.symbol);
-		if (!lir_vfor_expr(plan, dst, sp, e->val.gather.index))
-			return false;
-		return lir_put_opcode(OP_VGATHERI32X4_CHECKED) &&
-		       lir_put_imm8((uint8_t)dst) &&
-		       lir_put_tmpvar((uint16_t)base) &&
-		       lir_put_tmpvar((uint16_t)plen) &&
-		       lir_put_imm8((uint8_t)dst);
-	}
-	case HIR_EXPR_VINDUCTF32:
-	{
-		int state = lir_get_local_index(plan->loop,
-			e->val.binary.expr[0]->val.term.term->val.symbol);
-		int step = lir_get_local_index(plan->loop,
-			e->val.binary.expr[1]->val.term.term->val.symbol);
-		return lir_put_opcode(OP_VINDUCTF32X4) &&
-		       lir_put_imm8((uint8_t)dst) &&
-		       lir_put_tmpvar((uint16_t)state) &&
-		       lir_put_tmpvar((uint16_t)step);
-	}
-	case HIR_EXPR_CALL:
-	{
-		struct hir_expr *arg = lir_vfor_strip_par(e->val.call.arg[0]);
-		int src;
-		src = lir_vfor_value_vreg(plan, arg);
-		if (src >= 0) {
-		} else {
-			if (!lir_vfor_expr(plan, dst, sp, arg))
-				return false;
-			src = dst;
-		}
-		op = hir_get_intrinsic_call(e) == HIR_INTRINSIC_FLOAT_FROM ?
-			OP_VCVTI32F32X4 : OP_VCVTF32I32X4;
-		return lir_vfor_put3(op, 1, dst, 1, src, 0, 0, 0);
-	}
-	case HIR_EXPR_LT:
-	case HIR_EXPR_LTE:
-	case HIR_EXPR_GT:
-	case HIR_EXPR_GTE:
-	case HIR_EXPR_EQ:
-	case HIR_EXPR_NEQ:
-	{
-		struct hir_expr *l = lir_vfor_strip_par(e->val.binary.expr[0]);
-		struct hir_expr *r = lir_vfor_strip_par(e->val.binary.expr[1]);
-		int va, vb, pred, cmpop;
-
-		va = lir_vfor_value_vreg(plan, l);
-		if (va < 0) {
-			if (!lir_vfor_expr(plan, dst, sp, l))
-				return false;
-			va = dst;
-		}
-		vb = lir_vfor_value_vreg(plan, r);
-		if (vb < 0) {
-			vb = lir_vfor_physical_reg(plan, sp);
-			if (vb < 0) {
-				lir_fatal(N_TR("SIMD: vreg stack overflow."));
-				return false;
-			}
-			if (!lir_vfor_expr(plan, vb, sp + 1, r))
-				return false;
-		}
-		pred = lir_vfor_compare_predicate(e->type);
-		cmpop = lir_vfor_expr_type(plan, l) == NOCT_VALUE_FLOAT ?
-			OP_VCMPF32X4 : OP_VCMPI32X4;
-		return lir_put_opcode((uint8_t)cmpop) &&
-		       lir_put_imm8((uint8_t)dst) &&
-		       lir_put_imm8((uint8_t)va) &&
-		       lir_put_imm8((uint8_t)vb) &&
-		       lir_put_imm8((uint8_t)pred);
-	}
-	case HIR_EXPR_SELECT:
-	{
-		int vm, vt, vf;
-		int minmax_op;
-		int vx, vb;
-		struct hir_expr *minmax_x;
-		struct hir_expr *minmax_bound;
-		struct hir_expr *t = lir_vfor_strip_par(e->val.select.if_true);
-		struct hir_expr *f = lir_vfor_strip_par(e->val.select.if_false);
-
-		if (lir_vfor_select_minmax(plan, e, &minmax_op,
-					    &minmax_x, &minmax_bound)) {
-			vx = lir_vfor_value_vreg(plan, minmax_x);
-			vb = lir_vfor_value_vreg(plan, minmax_bound);
-			if (vx < 0) {
-				if (!lir_vfor_expr(plan, dst, sp, minmax_x))
-					return false;
-				vx = dst;
-			}
-			if (vb < 0) {
-				if (vx == dst) {
-					vb = lir_vfor_physical_reg(plan, sp);
-					if (vb < 0 || !lir_vfor_expr(plan, vb, sp + 1,
-								   minmax_bound))
-						return false;
-				} else {
-					/* min/max is commutative: build the complex bound
-					 * in dst so legacy two-address lowering is safe. */
-					if (!lir_vfor_expr(plan, dst, sp, minmax_bound))
-						return false;
-					vb = vx;
-					vx = dst;
-				}
-			}
-			return lir_vfor_put3(minmax_op, 1, dst, 1, vx, 1, vb, 1);
-		}
-
-		if (!lir_vfor_expr(plan, dst, sp, e->val.select.cond))
-			return false;
-		vm = dst;
-		vt = lir_vfor_value_vreg(plan, t);
-		if (vt < 0) {
-			vt = lir_vfor_physical_reg(plan, sp);
-			if (vt < 0 || !lir_vfor_expr(plan, vt, sp + 1, t))
-				return false;
-		}
-		vf = lir_vfor_value_vreg(plan, f);
-		if (vf < 0) {
-			vf = lir_vfor_physical_reg(plan, sp + 1);
-			if (vf < 0 || !lir_vfor_expr(plan, vf, sp + 2, f))
-				return false;
-		}
-		return lir_put_opcode(OP_VSELECT128) &&
-		       lir_put_imm8((uint8_t)dst) &&
-		       lir_put_imm8((uint8_t)vm) &&
-		       lir_put_imm8((uint8_t)vt) &&
-		       lir_put_imm8((uint8_t)vf);
-	}
-	case HIR_EXPR_SHL:
-	case HIR_EXPR_SHR:
-	{
-		struct hir_expr *x = lir_vfor_strip_par(e->val.binary.expr[0]);
-		int count = e->val.binary.expr[1]->val.term.term->val.i;
-		int src;
-		src = lir_vfor_value_vreg(plan, x);
-		if (src >= 0) {
-		} else {
-			if (!lir_vfor_expr(plan, dst, sp, x))
-				return false;
-			src = dst;
-		}
-		if (count == 0) {
-			if (src == dst)
-				return true;
-			return lir_vfor_put3(OP_VMOV128, 1, dst, 1, src, 0, 0, 0);
-		}
-		op = (e->type == HIR_EXPR_SHL) ? OP_VSHLI32X4 : OP_VSHRI32X4;
-		return lir_vfor_put3(op, 1, dst, 1, src, 1, count, 1);
-	}
-	case HIR_EXPR_PLUS:
-	case HIR_EXPR_MINUS:
-	case HIR_EXPR_MUL:
-	case HIR_EXPR_DIV:
-	case HIR_EXPR_AND:
-	case HIR_EXPR_OR:
-	case HIR_EXPR_XOR:
-	{
-		struct hir_expr *l = lir_vfor_strip_par(e->val.binary.expr[0]);
-		struct hir_expr *r = lir_vfor_strip_par(e->val.binary.expr[1]);
-		struct hir_expr *fma_a, *fma_b, *fma_c;
-		bool commutative = (e->type != HIR_EXPR_MINUS &&
-				    e->type != HIR_EXPR_DIV);
-		int va, vb;
-		bool lvalue, rvalue;
-
-		if (e->type == HIR_EXPR_PLUS && lir_optimize_level >= 3 &&
-		    lir_vfor_expr_type(plan, e) == NOCT_VALUE_FLOAT)
-			if (lir_vfor_fma_parts(plan, e,
-						&fma_a, &fma_b, &fma_c))
-				return lir_vfor_emit_fma(plan, dst, sp, e);
-
-		/* A logical right shift by 24 already produces an 8-bit value;
-		   the source-level & 0xff is redundant. */
-		if (e->type == HIR_EXPR_AND) {
-			struct hir_expr *shifted = NULL;
-			struct hir_expr *mask = NULL;
-			if (l->type == HIR_EXPR_SHR) {
-				shifted = l; mask = r;
-			} else if (r->type == HIR_EXPR_SHR) {
-				shifted = r; mask = l;
-			}
-			if (shifted != NULL && mask->type == HIR_EXPR_TERM &&
-			    mask->val.term.term->type == HIR_TERM_INT &&
-			    mask->val.term.term->val.i == 255 &&
-			    shifted->val.binary.expr[1]->type == HIR_EXPR_TERM &&
-			    shifted->val.binary.expr[1]->val.term.term->type ==
-				HIR_TERM_INT &&
-			    shifted->val.binary.expr[1]->val.term.term->val.i == 24)
-				return lir_vfor_expr(plan, dst, sp, shifted);
-		}
-
-		/* Preserve opaque-alpha intent as one portable vector immediate
-		   operation.  ARM64 lowers this to one ORR-immediate. */
-#if defined(NOCT_ARCH_ARM64) || defined(NOCT_ARCH_X86_64) || \
-    defined(NOCT_ARCH_X86)
-		if (e->type == HIR_EXPR_OR) {
-			struct hir_expr *opaque = NULL;
-			struct hir_expr *other = NULL;
-			if (l->type == HIR_EXPR_SHL) {
-				opaque = l; other = r;
-			} else if (r->type == HIR_EXPR_SHL) {
-				opaque = r; other = l;
-			}
-			if (opaque != NULL &&
-			    opaque->val.binary.expr[0]->type == HIR_EXPR_TERM &&
-			    opaque->val.binary.expr[0]->val.term.term->type ==
-				HIR_TERM_INT &&
-			    opaque->val.binary.expr[0]->val.term.term->val.i == 255 &&
-			    opaque->val.binary.expr[1]->type == HIR_EXPR_TERM &&
-			    opaque->val.binary.expr[1]->val.term.term->type ==
-				HIR_TERM_INT &&
-			    opaque->val.binary.expr[1]->val.term.term->val.i == 24) {
-				if (!lir_vfor_expr(plan, dst, sp, other))
-					return false;
-				if (!lir_put_opcode(OP_VORI32X4I) ||
-				    !lir_put_imm8((uint8_t)dst) ||
-				    !lir_put_imm8((uint8_t)dst) ||
-				    !lir_put_imm8(0xff) || !lir_put_imm8(24))
-					return false;
-				return true;
-			}
-		}
-#endif
-
-		switch (e->type) {
-		case HIR_EXPR_PLUS:  op = lir_vfor_expr_type(plan, e) == NOCT_VALUE_FLOAT ? OP_VADDF32X4 : OP_VADDI32X4; break;
-		case HIR_EXPR_MINUS: op = lir_vfor_expr_type(plan, e) == NOCT_VALUE_FLOAT ? OP_VSUBF32X4 : OP_VSUBI32X4; break;
-		case HIR_EXPR_MUL:   op = lir_vfor_expr_type(plan, e) == NOCT_VALUE_FLOAT ? OP_VMULF32X4 : OP_VMULI32X4; break;
-		case HIR_EXPR_DIV:   op = OP_VDIVF32X4; break;
-		case HIR_EXPR_AND:   op = OP_VAND128;   break;
-		case HIR_EXPR_OR:    op = OP_VOR128;    break;
-		default:             op = OP_VXOR128;   break;
-		}
-
-		va = lir_vfor_value_vreg(plan, l);
-		vb = lir_vfor_value_vreg(plan, r);
-		lvalue = va >= 0;
-		rvalue = vb >= 0;
-		if (lvalue && rvalue) {
-			/* dst is stack or an unread home: never == vb. */
-			return lir_vfor_put3(op, 1, dst, 1, va, 1, vb, 1);
-		}
-		if (!lvalue && rvalue) {
-			/* Build the left side in dst, combine in place. */
-			if (!lir_vfor_expr(plan, dst, sp, l))
-				return false;
-			return lir_vfor_put3(op, 1, dst, 1, dst, 1, vb, 1);
-		}
-		if (lvalue && !rvalue) {
-			if (commutative) {
-				/* Build the right side in dst. */
-				if (!lir_vfor_expr(plan, dst, sp, r))
-					return false;
-				return lir_vfor_put3(op, 1, dst, 1, dst,
-						     1, va, 1);
-			}
-			/* SUB needs operand order: rhs into a slot. */
-			if (lir_vfor_physical_reg(plan, sp) < 0) {
-				lir_fatal(N_TR("SIMD: vreg stack overflow."));
-				return false;
-			}
-			if (!lir_vfor_expr(plan, sp, sp + 1, r))
-				return false;
-			return lir_vfor_put3(op, 1, dst, 1, va, 1,
-					     lir_vfor_physical_reg(plan, sp), 1);
-		}
-		/* Both non-term: left in dst, right in a slot. */
-		if (!lir_vfor_expr(plan, dst, sp, l))
-			return false;
-		if (lir_vfor_physical_reg(plan, sp) < 0) {
-			lir_fatal(N_TR("SIMD: vreg stack overflow."));
-			return false;
-		}
-		if (!lir_vfor_expr(plan, sp, sp + 1, r))
-			return false;
-		return lir_vfor_put3(op, 1, dst, 1, dst, 1,
-				     lir_vfor_physical_reg(plan, sp), 1);
-	}
-	default:
-		lir_fatal(N_TR("SIMD: unexpected vector expression."));
-		return false;
-	}
-}
-
-static bool
-lir_visit_vfor_block(
-	struct hir_block *block)
-{
-	struct vfor_plan plan;
-	uint32_t loop_addr;
-	int start_tmpvar, stop_tmpvar, remaining_tmpvar, guard_tmpvar;
-	int scratch_tmpvar;
-	struct hir_stmt *stmt;
-	int i, j, pick, best, best_count, best_score, score, store_count;
-	int effective_count, occurrences, selected_loads;
-	bool requires_maskstore;
-	bool cache_selected[VFOR_CACHE_CANDIDATE_MAX];
-	struct vfor_cache_entry cache_swap;
-
-	assert(block->type == HIR_BLOCK_FOR);
-	assert(block->val.for_.is_vector);
-	assert(block->val.for_.inner != NULL);
-	assert(block->val.for_.inner->type == HIR_BLOCK_BASIC);
-
-	block->addr = (uint32_t)bytecode_top;
-
-	memset(&plan, 0, sizeof(plan));
-	plan.loop = block;
-	plan.is_float = !block->val.for_.typed_int_region;
-	plan.counter = block->val.for_.counter_symbol;
-	plan.counter_tmpvar = lir_get_local_index(block, plan.counter);
-	store_count = 0;
-	requires_maskstore = false;
-	memset(cache_selected, 0, sizeof(cache_selected));
-
-	/* Collect the plan (mirror of the HIR-side budget check). */
-	for (stmt = block->val.for_.inner->val.basic.stmt_list;
-	     stmt != NULL; stmt = stmt->next) {
-		if (stmt->lhs->type == HIR_EXPR_TERM) {
-			const char *sym = stmt->lhs->val.term.term->val.symbol;
-			bool have = false;
-			for (i = 0; i < plan.temp_count; i++) {
-				if (strcmp(plan.temp[i], sym) == 0) {
-					have = true;
-					break;
-				}
-			}
-			if (!have) {
-				if (plan.temp_count >= VFOR_MAX_LOCALS) {
-					lir_fatal(N_TR("SIMD: too many temps."));
-					return false;
-				}
-				plan.temp[plan.temp_count] = sym;
-				plan.temp_type[plan.temp_count] =
-					(uint8_t)lir_vfor_expr_type(&plan, stmt->rhs);
-				plan.temp_induction[plan.temp_count] =
-					stmt->rhs->type == HIR_EXPR_VINDUCTF32;
-				plan.temp_count++;
-			}
-			if (!lir_vfor_collect(&plan, stmt->rhs))
-				return false;
-			lir_vfor_cache_collect(&plan, stmt->rhs);
-		} else {
-			/* PSTORE32/PSTOREF32: value expr only. */
-			if (!lir_vfor_collect(&plan, stmt->rhs))
-				return false;
-			lir_vfor_cache_collect(&plan, stmt->rhs);
-			if (stmt->lhs->type == HIR_EXPR_PMASKSTORE32) {
-				requires_maskstore = true;
-				if (!lir_vfor_collect(&plan,
-						      stmt->lhs->val.mask_store.mask))
-					return false;
-				lir_vfor_cache_collect(&plan,
-						stmt->lhs->val.mask_store.mask);
-			}
-			store_count++;
-		}
-	}
-
-	/* One-store vector bodies have no intervening memory clobber.  Select
-	 * repeated pure DAG nodes by saved emission work instead of source order.
-	 * Stable candidate index is the final tie-breaker, keeping bytecode
-	 * deterministic. */
-	if (store_count == 1) {
-		for (pick = 0; pick < VFOR_CACHE_MAX; pick++) {
-			best = -1;
-			best_count = 0;
-			best_score = 0;
-			for (i = 0; i < plan.cache_candidate_count; i++) {
-				if (cache_selected[i] ||
-				    plan.cache_candidate[i].count < 2 ||
-				    lir_vfor_cache_reads_body_temp(&plan,
-					plan.cache_candidate[i].expr))
-					continue;
-				effective_count = plan.cache_candidate[i].count;
-				for (j = 0; j < plan.cache_count; j++) {
-					occurrences = lir_vfor_expr_occurrences(
-						plan.cache[j].expr,
-						plan.cache_candidate[i].expr);
-					if (occurrences > 0)
-						effective_count -=
-							(plan.cache[j].count - 1) *
-							occurrences;
-				}
-				if (effective_count < 2)
-					continue;
-				score = (effective_count - 1) *
-					plan.cache_candidate[i].size;
-				if (score > best_score ||
-				    (score == best_score && best >= 0 &&
-				     plan.cache_candidate[i].size >
-					plan.cache_candidate[best].size)) {
-					best = i;
-					best_count = effective_count;
-					best_score = score;
-				}
-			}
-			if (best < 0)
-				break;
-			cache_selected[best] = true;
-			plan.cache[plan.cache_count++] =
-				plan.cache_candidate[best];
-			/* Subsequent child scores must subtract only the evaluations
-			 * that remained when this parent cache was selected. */
-			plan.cache[plan.cache_count - 1].count = best_count;
-		}
-	}
-	i = plan.const_count + plan.inv_count + plan.temp_count;
-	while (!lir_vfor_plan_fits(&plan, block, i) && plan.cache_count > 0)
-		plan.cache_count--;
-	if (!lir_vfor_plan_fits(&plan, block, i)) {
-		lir_fatal(N_TR("SIMD: vreg budget exceeded."));
-		return false;
-	}
-	/* Materialization must be child-before-parent even though selection was
-	 * benefit ordered.  Expression size is a deterministic topological proxy
-	 * for the pure tree grammar. */
-	for (i = 1; i < plan.cache_count; i++) {
-		for (j = i; j > 0 && plan.cache[j - 1].size > plan.cache[j].size;
-		     j--) {
-			cache_swap = plan.cache[j - 1];
-			plan.cache[j - 1] = plan.cache[j];
-			plan.cache[j] = cache_swap;
-		}
-	}
-	if (!lir_vfor_plan_fits(&plan, block,
-		plan.const_count + plan.inv_count + plan.temp_count)) {
-		lir_fatal(N_TR("SIMD: ranked cache dependency plan exceeded vreg budget."));
-		return false;
-	}
-	/* Masked stores no longer inflate the architecture-neutral logical
-	 * register requirement.  Backends decide whether the whole region has a
-	 * native masked-store tier before emitting its first vector operation. */
-	if (getenv("NOCT_LIR_VFOR_DEBUG") != NULL) {
-		selected_loads = 0;
-		for (i = 0; i < plan.cache_count; i++) {
-			struct hir_expr *ce = lir_vfor_strip_par(plan.cache[i].expr);
-			if (ce->type == HIR_EXPR_PLOAD32 ||
-			    ce->type == HIR_EXPR_PLOADF32)
-				selected_loads++;
-		}
-		fprintf(stderr,
-			"noct-lir-vfor: max=%d required=%d homes=%d candidates=%d caches=%d loads=%d stack=%d\n",
-			VFOR_VREG_MAX, plan.required_vregs, i, plan.cache_candidate_count,
-			plan.cache_count, selected_loads, plan.stack_base);
-	}
-
-	/* Evaluate start/stop once. */
-	if (!lir_increment_tmpvar(&start_tmpvar))
-		return false;
-	if (!lir_visit_expr(start_tmpvar, block->val.for_.start, block))
-		return false;
-	if (!lir_increment_tmpvar(&stop_tmpvar))
-		return false;
-	if (!lir_visit_expr(stop_tmpvar, block->val.for_.stop, block))
-		return false;
-
-	/* Empty-range skip (mirrors the scalar for-range; dead in
-	   practice because the strip guard proved lo < mid). */
-	if (!lir_increment_tmpvar(&guard_tmpvar))
-		return false;
-	if (!lir_put_opcode(OP_GTE))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)guard_tmpvar))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)start_tmpvar))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)stop_tmpvar))
-		return false;
-	if (!lir_put_opcode(OP_JMPIFTRUE))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)guard_tmpvar))
-		return false;
-	if (!lir_put_branch_addr(block->succ))
-		return false;
-	lir_decrement_tmpvar(guard_tmpvar);
-
-	/* counter = start */
-	if (!lir_put_opcode(OP_ASSIGN))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)plan.counter_tmpvar))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)start_tmpvar))
-		return false;
-
-	/* remaining = stop - start.  The strip-loop guard above proves a
-	   positive multiple of four, so the countdown latch is sufficient. */
-	if (!lir_increment_tmpvar(&remaining_tmpvar))
-		return false;
-	if (!lir_put_opcode(OP_ISUB))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)remaining_tmpvar))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)stop_tmpvar))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)start_tmpvar))
-		return false;
-
-	/* Declare the logical-register requirement before the first vector
-	 * opcode.  flags=0 makes this an allocation declaration only; the
-	 * recurrent-loop index hint is emitted after the splat preheader. */
-	if (!lir_put_opcode(OP_VINDEX_HINT))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)plan.counter_tmpvar) ||
-	    !lir_put_tmpvar((uint16_t)stop_tmpvar) ||
-	    !lir_put_tmpvar((uint16_t)remaining_tmpvar) ||
-	    !lir_put_imm8((uint8_t)plan.required_vregs) || !lir_put_imm8(4) ||
-	    !lir_put_imm8((plan.force_scalar ? VINDEX_FORCE_SCALAR : 0) |
-			  plan.native_requirements |
-			  (requires_maskstore ? VINDEX_REQUIRE_MASKSTORE : 0)))
-		return false;
-
-	/*
-	 * Preheader: splat constants and invariant locals.  The allocation
-	 * declaration above must precede every vector opcode so a backend with a
-	 * smaller native map can select its direct-scalar tier coherently.
-	 */
-	if (plan.const_count > 0) {
-		if (!lir_increment_tmpvar(&scratch_tmpvar))
-			return false;
-		for (i = 0; i < plan.const_count; i++) {
-			if (!lir_put_opcode(plan.const_type[i] == NOCT_VALUE_FLOAT ?
-					    OP_FCONST : OP_ICONST))
-				return false;
-			if (!lir_put_tmpvar((uint16_t)scratch_tmpvar))
-				return false;
-			if (!lir_put_imm32((uint32_t)plan.consts[i]))
-				return false;
-			if (!lir_vfor_put3(plan.const_type[i] == NOCT_VALUE_FLOAT ?
-					   OP_VSPLATF32 : OP_VSPLATI32,
-					   1, i,
-					   0, scratch_tmpvar, 0, 0, 0))
-				return false;
-		}
-		lir_decrement_tmpvar(scratch_tmpvar);
-	}
-	for (i = 0; i < plan.inv_count; i++) {
-		int idx = lir_get_local_index(block, plan.inv[i]);
-		if (!lir_vfor_put3(plan.inv_type[i] == NOCT_VALUE_FLOAT ?
-				   OP_VSPLATF32 : OP_VSPLATI32,
-				   1, plan.const_count + i,
-				   0, idx, 0, 0, 0))
-			return false;
-	}
-
-	/* Native backends scan from this second declaration through SUBJNZ to
-	 * reserve the counter and packed-base registers. */
-	if (!lir_put_opcode(OP_VINDEX_HINT))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)plan.counter_tmpvar) ||
-	    !lir_put_tmpvar((uint16_t)stop_tmpvar) ||
-	    !lir_put_tmpvar((uint16_t)remaining_tmpvar) ||
-	    !lir_put_imm8((uint8_t)plan.required_vregs) || !lir_put_imm8(4) ||
-	    !lir_put_imm8(VINDEX_CURSOR_ONLY | VINDEX_WRITEBACK_STOP |
-		(plan.force_scalar ? VINDEX_FORCE_SCALAR : 0) |
-		plan.native_requirements |
-		(requires_maskstore ? VINDEX_REQUIRE_MASKSTORE : 0)))
-		return false;
-
-	/* First recurrent body opcode. */
-	loop_addr = (uint32_t)bytecode_top;
-
-	/* Materialize the selected per-iteration value DAG in dependency
-	   order.  Earlier entries become operands of later entries. */
-	for (i = 0; i < plan.cache_count; i++) {
-		if (!lir_vfor_expr(&plan, plan.cache[i].reg,
-				   plan.stack_base, plan.cache[i].expr))
-			return false;
-		plan.cache[i].emitted = true;
-	}
-
-	/* The vector body. */
-	for (stmt = block->val.for_.inner->val.basic.stmt_list;
-	     stmt != NULL; stmt = stmt->next) {
-		if (stmt->lhs->type == HIR_EXPR_TERM) {
-			int home = -1;
-			const char *sym = stmt->lhs->val.term.term->val.symbol;
-			for (i = 0; i < plan.temp_count; i++) {
-				if (strcmp(plan.temp[i], sym) == 0) {
-					home = plan.const_count +
-						plan.inv_count + i;
-					break;
-				}
-			}
-			assert(home >= 0);
-			if (lir_vfor_expr_reads(stmt->rhs, sym)) {
-				/* Build in a stack slot: the home must
-				   stay readable during evaluation. */
-				if (!lir_vfor_expr(&plan, plan.stack_base,
-						   plan.stack_base + 1,
-						   stmt->rhs))
-					return false;
-				if (!lir_vfor_put3(OP_VMOV128, 1, home,
-						   1, plan.stack_base,
-						   0, 0, 0))
-					return false;
-			} else {
-				if (!lir_vfor_expr(&plan, home,
-						   plan.stack_base,
-						   stmt->rhs))
-					return false;
-			}
-		} else {
-			/* PSTORE32/PSTOREF32(sb, counter) = expr */
-			struct hir_expr *v = lir_vfor_strip_par(stmt->rhs);
-			int vs;
-			struct hir_expr *base_expr =
-				stmt->lhs->type == HIR_EXPR_PMASKSTORE32 ?
-				stmt->lhs->val.mask_store.base :
-				stmt->lhs->val.binary.expr[0];
-			int base_tmpvar = lir_get_local_index(block,
-				base_expr->val.term.term->val.symbol);
-			if (v->type == HIR_EXPR_TERM) {
-				vs = lir_vfor_term_vreg(&plan, v);
-				if (vs < 0) {
-					lir_fatal(N_TR("SIMD: unplanned term."));
-					return false;
-				}
-			} else {
-				if (!lir_vfor_expr(&plan, plan.stack_base,
-						   plan.stack_base + 1,
-						   stmt->rhs))
-					return false;
-				vs = plan.stack_base;
-			}
-			if (stmt->lhs->type == HIR_EXPR_PMASKSTORE32) {
-				int vm = lir_vfor_value_vreg(&plan,
-					stmt->lhs->val.mask_store.mask);
-				if (vm < 0) {
-					vm = plan.stack_base + 1;
-					if (!lir_vfor_expr(&plan, vm, vm + 1,
-							   stmt->lhs->val.mask_store.mask))
-						return false;
-				}
-				if (!lir_put_opcode(OP_VMASKSTOREI32X4) ||
-				    !lir_put_tmpvar((uint16_t)base_tmpvar) ||
-				    !lir_put_tmpvar((uint16_t)plan.counter_tmpvar) ||
-				    !lir_put_imm8((uint8_t)vs) ||
-				    !lir_put_imm8((uint8_t)vm))
-					return false;
-			} else if (!lir_vfor_put3(stmt->lhs->type == HIR_EXPR_PSTOREF32 ?
-					   OP_VSTOREF32X4 : OP_VSTOREI32X4,
-					   0, base_tmpvar,
-					   0, plan.counter_tmpvar,
-					   1, vs, 1))
-				return false;
-		}
-	}
-
-	/* i += 4 (the vector step is explicit in OP_INC). */
-	block->val.for_.inc_addr = (uint32_t)bytecode_top;
-	block->cont_addr = (uint32_t)bytecode_top;
-	if (!lir_put_opcode(OP_INC))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)plan.counter_tmpvar))
-		return false;
-	if (!lir_put_imm8(4))
-		return false;
-	if (!lir_put_opcode(OP_SUBJNZ))
-		return false;
-	if (!lir_put_tmpvar((uint16_t)remaining_tmpvar))
-		return false;
-	if (!lir_put_imm8(4))
-		return false;
-	if (!lir_put_absolute_addr(loop_addr))
-		return false;
-
-	/* exit label: extract each temp's lane 3 (= iteration mid-1,
-	   the last executed strip iteration; the remainder loop
-	   overwrites these when it runs at all). */
-	for (i = 0; i < plan.temp_count; i++) {
-		int idx = lir_get_local_index(block, plan.temp[i]);
-		if (plan.temp_induction[i])
-			continue; /* OP_VINDUCT already wrote state after lane 3 */
-		if (!lir_vfor_put3(plan.temp_type[i] == NOCT_VALUE_FLOAT ?
-				   OP_VGETLANEF32 : OP_VGETLANEI32,
-				   0, idx,
-				   1, plan.const_count + plan.inv_count + i,
-				   1, 3, 1))
-			return false;
-	}
-
-	lir_decrement_tmpvar(remaining_tmpvar);
-	lir_decrement_tmpvar(stop_tmpvar);
-	lir_decrement_tmpvar(start_tmpvar);
-
-	return true;
-}
-
-static bool
-lir_ploop_has_control(struct hir_block *loop)
-{
-	struct hir_block *b;
-
-	b = loop->val.for_.inner;
-	while (b != NULL) {
-		if (b->type != HIR_BLOCK_BASIC)
-			return true;
-		if (b->stop)
-			break;
-		b = b->succ;
-	}
-	return false;
 }
 
 static bool
@@ -2544,16 +855,20 @@ lir_visit_for_range_block(
 	 */
 	if (block->val.for_.packed_lanes == 1) {
 		packed_factor = block->val.for_.scalar_unroll == 4 ? 4 : 1;
+
 		assert(block->val.for_.scalar_unroll == 0 ||
 		       block->val.for_.scalar_unroll == 1 ||
 		       block->val.for_.scalar_unroll == 4);
+
 		if (!lir_increment_tmpvar(&remaining_tmpvar))
 			return false;
+
 		if (!lir_put_opcode(OP_ISUB) ||
 		    !lir_put_tmpvar((uint16_t)remaining_tmpvar) ||
 		    !lir_put_tmpvar((uint16_t)stop_tmpvar) ||
 		    !lir_put_tmpvar((uint16_t)start_tmpvar))
 			return false;
+
 		packed_flags = PLOOP_ALLOW_REGCACHE;
 		if (block->val.for_.typed_int_region)
 			packed_flags |= PLOOP_TYPED_INT;
@@ -2561,6 +876,7 @@ lir_visit_for_range_block(
 			packed_flags |= PLOOP_HAS_CONTROL;
 		if (packed_factor == 4)
 			packed_flags |= PLOOP_UNROLL4;
+
 		if (!lir_put_opcode(OP_PLOOP_HINT) ||
 		    !lir_put_tmpvar((uint16_t)loop_tmpvar) ||
 		    !lir_put_tmpvar((uint16_t)stop_tmpvar) ||
@@ -4927,6 +3243,70 @@ lir_visit_empty_dict_term(
 	return true;
 }
 
+/* Encode a declared type for OP_CHECKTYPE. */
+static int
+lir_typecheck_code(
+	int type,
+	int packed_type,
+	bool restricted,
+	bool is_return,
+	bool is_local)
+{
+	int code;
+
+	code = type;
+	if (type == NOCT_VALUE_PACKED &&
+	    packed_type >= 0 && packed_type != NOCT_PACKED_ANY)
+		code = (restricted ? TYPECHECK_RPACKED_BASE :
+			TYPECHECK_PACKED_BASE) + packed_type;
+	if (is_return)
+		code |= TYPECHECK_RETURN_FLAG;
+	if (is_local)
+		code |= TYPECHECK_LOCAL_FLAG;
+	return code;
+}
+
+/* Get the root func. */
+static struct hir_block *
+lir_root_func(struct hir_block *block)
+{
+	while (block != NULL && block->type != HIR_BLOCK_FUNC)
+		block = block->parent;
+	return block;
+}
+
+/* Emit the return check. */
+static bool
+lir_emit_return_check(struct hir_block *block)
+{
+	struct hir_block *func;
+	int code;
+
+	func = lir_root_func(block);
+	assert(func != NULL);
+
+	if (lir_optimize_level < 2 && !func->val.func.is_fast)
+		return true;
+
+	if (func->val.func.return_type < 0)
+		return true;
+
+	code = lir_typecheck_code(func->val.func.return_type,
+				  func->val.func.return_packed_type,
+				  false, true, false);
+
+	if (!lir_put_opcode(OP_CHECKTYPE))
+		return false;
+
+	if (!lir_put_tmpvar(0))
+		return false;
+
+	if (!lir_put_imm8((uint8_t)code))
+		return false;
+
+	return true;
+}
+
 static bool
 lir_increment_tmpvar(
 	int *tmpvar_index)
@@ -5266,6 +3646,24 @@ const char *
 lir_get_error_message(void)
 {
 	return lir_error_message;
+}
+
+/*
+ * Set the optimization level.
+ */
+void
+lir_set_optimize_level(int level)
+{
+	lir_optimize_level = level;
+}
+
+/*
+ * Enable the lineinfo output.
+ */
+void
+lir_set_lineinfo(bool enable)
+{
+	lir_lineinfo = enable;
 }
 
 /* Set an error message. */
@@ -6349,8 +4747,2645 @@ lir_free_func_body(
 
 	noct_free(func->file_name);
 	noct_free(func->bytecode);
+
 #if defined(NOCT_USE_OPTIMIZER)
 	fast_info_free(func->fast_info);
 #endif
+
 	noct_free(func);
 }
+
+#ifdef NOCT_USE_OPTIMIZER
+
+/*
+ * Vectorized strip-loop lowering.
+ *
+ * The body is the eligible vector grammar (checked by
+ * hir_opt_simd.c): a single basic block of "temp = expr" and
+ * "PSTORE32/PSTOREF32(sb, i) = expr" statements over homogeneous
+ * int32 or float32 constants, invariant locals and temp locals.
+ *
+ * vreg plan (MUST mirror hir_opt_simd.c's budget computation):
+ *   [0 .. nconst)               one per distinct int constant
+ *   [nconst .. +ninv)           one per invariant local
+ *   [.. +ntemp)                 one per temp local
+ *   [.. 8)                      LIFO expression stack
+ * TERM operands are consumed directly from their home vregs; only
+ * non-term subtree results occupy stack slots.
+ */
+
+/*
+ * Bytecode owns 16 logical vector registers.  A JIT whose native mapping is
+ * smaller consumes OP_VINDEX_HINT before the first vector instruction and
+ * selects its direct-scalar vector tier for the whole region.
+ */
+#define VFOR_VREG_MAX		16
+#define VFOR_MAX_CONSTS		8
+#define VFOR_MAX_LOCALS		8
+#define VFOR_CACHE_CANDIDATE_MAX 32
+#define VFOR_CACHE_MAX		4
+
+/*
+ * One candidate or selected subexpression for loop-header caching.
+ *
+ * Tracks occurrence count, expression size, assigned home vreg, and whether
+ * the cache has already been materialized in the current pass.
+ */
+struct vfor_cache_entry {
+	struct hir_expr *expr;
+	int count;
+	int size;
+	int reg;
+	bool emitted;
+};
+
+/*
+ * Register allocation and caching plan for one vectorized strip loop.
+ *
+ * Collects constants, invariant locals, body temporaries, and header-cached
+ * subexpressions so budget checks and bytecode emission agree on every vreg.
+ */
+struct vfor_plan {
+	struct hir_block *loop;
+	const char *counter;
+	int counter_tmpvar;
+
+	/* Integer value or IEEE-754 float bit pattern. */
+	uint32_t consts[VFOR_MAX_CONSTS];
+
+	uint8_t const_type[VFOR_MAX_CONSTS];
+	int const_count;
+	const char *inv[VFOR_MAX_LOCALS];
+	uint8_t inv_type[VFOR_MAX_LOCALS];
+	int inv_count;
+	const char *temp[VFOR_MAX_LOCALS];
+	uint8_t temp_type[VFOR_MAX_LOCALS];
+	bool temp_induction[VFOR_MAX_LOCALS];
+	int temp_count;
+	int stack_base;
+	int required_vregs;
+	struct vfor_cache_entry cache_candidate[VFOR_CACHE_CANDIDATE_MAX];
+	int cache_candidate_count;
+	struct vfor_cache_entry cache[VFOR_CACHE_MAX];
+	int cache_count;
+	bool is_float;
+	bool force_scalar;
+	uint8_t native_requirements;
+};
+
+static int lir_vfor_local_type(struct vfor_plan *plan, const char *sym);
+static int lir_vfor_expr_type(struct vfor_plan *plan, struct hir_expr *e);
+static struct hir_expr *lir_vfor_strip_par(struct hir_expr *e);
+static bool lir_vfor_expr_equal(struct hir_expr *a, struct hir_expr *b);
+static int lir_vfor_expr_size(struct hir_expr *e);
+static bool lir_vfor_cache_eligible(struct vfor_plan *plan, struct hir_expr *e);
+static bool lir_vfor_cache_reads_body_temp(struct vfor_plan *plan, struct hir_expr *e);
+static void lir_vfor_cache_collect(struct vfor_plan *plan, struct hir_expr *e);
+static int lir_vfor_expr_occurrences(struct hir_expr *haystack, struct hir_expr *needle);
+static int lir_vfor_cached_reg(struct vfor_plan *plan, struct hir_expr *e);
+static int lir_vfor_physical_reg(struct vfor_plan *plan, int reg);
+static int lir_vfor_term_vreg(struct vfor_plan *plan, struct hir_expr *e);
+static int lir_vfor_value_vreg(struct vfor_plan *plan, struct hir_expr *e);
+static bool lir_vfor_fma_parts(struct vfor_plan *plan, struct hir_expr *e, struct hir_expr **a, struct hir_expr **b, struct hir_expr **c);
+static int lir_vfor_fma_factor_need(struct vfor_plan *plan, struct hir_expr *a, struct hir_expr *b);
+static int lir_vfor_scratch_need(struct vfor_plan *plan, struct hir_expr *e);
+static bool lir_vfor_plan_fits(struct vfor_plan *plan, struct hir_block *block, int home_count);
+static bool lir_vfor_collect(struct vfor_plan *plan, struct hir_expr *e);
+static bool lir_vfor_put3(int op, int a_is_imm8, int a, int b_is_imm8, int b, int c_is_imm8, int c, int c_present);
+static bool lir_vfor_expr_reads(struct hir_expr *e, const char *sym);
+static int lir_vfor_compare_predicate(int hir_type);
+static bool lir_vfor_select_minmax(struct vfor_plan *plan, struct hir_expr *e, int *op, struct hir_expr **x, struct hir_expr **bound);
+static bool lir_vfor_emit_fma(struct vfor_plan *plan, int dst, int sp, struct hir_expr *e);
+static bool lir_vfor_expr(struct vfor_plan *plan, int dst, int sp, struct hir_expr *e);
+static bool lir_visit_vfor_block(struct hir_block *block);
+
+/* Looks up the proven type of a local symbol in the enclosing function. */
+static int
+lir_vfor_local_type(
+	struct vfor_plan *plan,
+	const char *sym)
+{
+	struct hir_block *b;
+	struct hir_local *local;
+
+	/* Walks up to the enclosing function block. */
+	b = plan->loop;
+	while (b->parent != NULL)
+		b = b->parent;
+
+	/* Refuses blocks without a function local table. */
+	if (b->type != HIR_BLOCK_FUNC)
+		return -1;
+
+	/* Searches the function's local list for a matching symbol. */
+	local = b->val.func.local;
+	while (local != NULL) {
+		if (strcmp(local->symbol, sym) == 0)
+			return local->proven_type;
+
+		local = local->next;
+	}
+
+	/* Reports an unknown symbol. */
+	return -1;
+}
+
+/* Infers the Noct value type produced by a vector expression. */
+static int
+lir_vfor_expr_type(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	int a;
+	int b;
+	int i;
+	int intrinsic;
+
+	/* Strips redundant grouping parentheses before inspecting the node. */
+	e = lir_vfor_strip_par(e);
+
+	/* Classifies the expression type by its HIR operator. */
+	switch (e->type) {
+	case HIR_EXPR_TERM:
+		if (e->val.term.term->type == HIR_TERM_INT)
+			return NOCT_VALUE_INT;
+		if (e->val.term.term->type == HIR_TERM_FLOAT)
+			return NOCT_VALUE_FLOAT;
+
+		if (e->val.term.term->type == HIR_TERM_SYMBOL) {
+			/* Checks planned invariant locals first. */
+			for (i = 0; i < plan->inv_count; i++) {
+				if (strcmp(plan->inv[i], e->val.term.term->val.symbol) == 0)
+					return plan->inv_type[i];
+			}
+
+			/* Checks planned body temporaries next. */
+			for (i = 0; i < plan->temp_count; i++) {
+				if (strcmp(plan->temp[i], e->val.term.term->val.symbol) == 0)
+					return plan->temp_type[i];
+			}
+
+			/* Falls back to the enclosing function's local table. */
+			return lir_vfor_local_type(plan, e->val.term.term->val.symbol);
+		}
+
+		return -1;
+	case HIR_EXPR_PLOAD32:
+	case HIR_EXPR_PGATHER32:
+		return NOCT_VALUE_INT;
+	case HIR_EXPR_PLOADF32:
+		return NOCT_VALUE_FLOAT;
+	case HIR_EXPR_VINDUCTF32:
+		return NOCT_VALUE_FLOAT;
+	case HIR_EXPR_CALL:
+		intrinsic = hir_get_intrinsic_call(e);
+		if (intrinsic == HIR_INTRINSIC_INT_FROM)
+			return NOCT_VALUE_INT;
+
+		return NOCT_VALUE_FLOAT;
+	case HIR_EXPR_SELECT:
+		return lir_vfor_expr_type(plan, e->val.select.if_true);
+	case HIR_EXPR_PLUS:
+	case HIR_EXPR_MINUS:
+	case HIR_EXPR_MUL:
+	case HIR_EXPR_DIV:
+		a = lir_vfor_expr_type(plan, e->val.binary.expr[0]);
+		b = lir_vfor_expr_type(plan, e->val.binary.expr[1]);
+		if (a == NOCT_VALUE_FLOAT || b == NOCT_VALUE_FLOAT)
+			return NOCT_VALUE_FLOAT;
+
+		return NOCT_VALUE_INT;
+	default:
+		return NOCT_VALUE_INT;
+	}
+}
+
+/* Strips outer HIR_EXPR_PAR wrappers from an expression. */
+static struct hir_expr *
+lir_vfor_strip_par(
+	struct hir_expr *e)
+{
+	/* Advances through consecutive parenthesis nodes. */
+	while (e->type == HIR_EXPR_PAR)
+		e = e->val.unary.expr;
+
+	/* Returns the underlying expression. */
+	return e;
+}
+
+/* Checks structural equality for the pure vector-expression grammar. */
+static bool
+lir_vfor_expr_equal(
+	struct hir_expr *a,
+	struct hir_expr *b)
+{
+	bool eq;
+
+	/* Strips grouping parentheses from both operands. */
+	a = lir_vfor_strip_par(a);
+	b = lir_vfor_strip_par(b);
+
+	/* Rejects nodes with different operators. */
+	if (a->type != b->type)
+		return false;
+
+	/* Compares operands according to the node kind. */
+	switch (a->type) {
+	case HIR_EXPR_TERM:
+		if (a->val.term.term->type != b->val.term.term->type)
+			return false;
+
+		/* Compares terminal values by term kind. */
+		switch (a->val.term.term->type) {
+		case HIR_TERM_INT:
+			if (a->val.term.term->val.i == b->val.term.term->val.i)
+				return true;
+
+			return false;
+		case HIR_TERM_FLOAT:
+			if (memcmp(&a->val.term.term->val.f,
+				   &b->val.term.term->val.f,
+				   sizeof(float)) == 0)
+				return true;
+
+			return false;
+		case HIR_TERM_SYMBOL:
+			if (strcmp(a->val.term.term->val.symbol,
+				   b->val.term.term->val.symbol) == 0)
+				return true;
+
+			return false;
+		default:
+			break;
+		}
+
+		return false;
+	case HIR_EXPR_CALL:
+		if (hir_get_intrinsic_call(a) != hir_get_intrinsic_call(b))
+			return false;
+		if (a->val.call.arg_count != 1 || b->val.call.arg_count != 1)
+			return false;
+
+		eq = lir_vfor_expr_equal(a->val.call.arg[0], b->val.call.arg[0]);
+		if (!eq)
+			return false;
+
+		return true;
+	case HIR_EXPR_SELECT:
+		eq = lir_vfor_expr_equal(a->val.select.cond, b->val.select.cond);
+		if (!eq)
+			return false;
+
+		eq = lir_vfor_expr_equal(a->val.select.if_true, b->val.select.if_true);
+		if (!eq)
+			return false;
+
+		eq = lir_vfor_expr_equal(a->val.select.if_false, b->val.select.if_false);
+		if (!eq)
+			return false;
+
+		return true;
+	case HIR_EXPR_PGATHER32:
+		eq = lir_vfor_expr_equal(a->val.gather.base, b->val.gather.base);
+		if (!eq)
+			return false;
+
+		eq = lir_vfor_expr_equal(a->val.gather.length, b->val.gather.length);
+		if (!eq)
+			return false;
+
+		eq = lir_vfor_expr_equal(a->val.gather.index, b->val.gather.index);
+		if (!eq)
+			return false;
+
+		return true;
+	case HIR_EXPR_PLOAD32:
+	case HIR_EXPR_PLOADF32:
+	case HIR_EXPR_LT:
+	case HIR_EXPR_LTE:
+	case HIR_EXPR_GT:
+	case HIR_EXPR_GTE:
+	case HIR_EXPR_EQ:
+	case HIR_EXPR_NEQ:
+	case HIR_EXPR_PLUS:
+	case HIR_EXPR_MINUS:
+	case HIR_EXPR_MUL:
+	case HIR_EXPR_DIV:
+	case HIR_EXPR_AND:
+	case HIR_EXPR_OR:
+	case HIR_EXPR_XOR:
+	case HIR_EXPR_SHL:
+	case HIR_EXPR_SHR:
+		eq = lir_vfor_expr_equal(a->val.binary.expr[0], b->val.binary.expr[0]);
+		if (!eq)
+			return false;
+
+		eq = lir_vfor_expr_equal(a->val.binary.expr[1], b->val.binary.expr[1]);
+		if (!eq)
+			return false;
+
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* Counts AST nodes in a vector expression for cache ranking. */
+static int
+lir_vfor_expr_size(
+	struct hir_expr *e)
+{
+	int size;
+
+	/* Strips grouping parentheses before counting nodes. */
+	e = lir_vfor_strip_par(e);
+
+	/* Sums subtree sizes by expression kind. */
+	switch (e->type) {
+	case HIR_EXPR_TERM:
+		return 1;
+	case HIR_EXPR_CALL:
+		size = lir_vfor_expr_size(e->val.call.arg[0]);
+		return 1 + size;
+	case HIR_EXPR_SELECT:
+		size = 1 + lir_vfor_expr_size(e->val.select.cond);
+		size += lir_vfor_expr_size(e->val.select.if_true);
+		size += lir_vfor_expr_size(e->val.select.if_false);
+		return size;
+	case HIR_EXPR_PGATHER32:
+		size = lir_vfor_expr_size(e->val.gather.index);
+		return 1 + size;
+	case HIR_EXPR_VINDUCTF32:
+		return 1;
+	default:
+		size = 1 + lir_vfor_expr_size(e->val.binary.expr[0]);
+		size += lir_vfor_expr_size(e->val.binary.expr[1]);
+		return size;
+	}
+}
+
+/* Determines whether an expression is eligible for loop-header caching. */
+static bool
+lir_vfor_cache_eligible(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	int intrinsic;
+	int expr_type;
+
+	/* Strips grouping parentheses before checking eligibility. */
+	e = lir_vfor_strip_par(e);
+
+	/* Packed loads are always eligible for caching. */
+	if (e->type == HIR_EXPR_PLOAD32 || e->type == HIR_EXPR_PLOADF32)
+		return true;
+
+	/* Float/int conversion intrinsics are eligible for caching. */
+	if (e->type == HIR_EXPR_CALL) {
+		intrinsic = hir_get_intrinsic_call(e);
+		if (intrinsic == HIR_INTRINSIC_INT_FROM ||
+		    intrinsic == HIR_INTRINSIC_FLOAT_FROM)
+			return true;
+
+		return false;
+	}
+
+	/* Only float arithmetic expressions qualify among remaining ops. */
+	if (e->type != HIR_EXPR_PLUS &&
+	    e->type != HIR_EXPR_MINUS &&
+	    e->type != HIR_EXPR_MUL &&
+	    e->type != HIR_EXPR_DIV)
+		return false;
+
+	expr_type = lir_vfor_expr_type(plan, e);
+	if (expr_type == NOCT_VALUE_FLOAT)
+		return true;
+
+	return false;
+}
+
+/* Checks whether a candidate cache expression reads any body-local temp. */
+static bool
+lir_vfor_cache_reads_body_temp(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	int i;
+	bool reads;
+
+	/*
+	 * Caches are materialized at the loop header, before body-local
+	 * assignments.  Hoisting any expression that reads such a home is
+	 * invalid, not only the visibly stateful induction case.
+	 */
+	for (i = 0; i < plan->temp_count; i++) {
+		reads = lir_vfor_expr_reads(e, plan->temp[i]);
+		if (reads)
+			return true;
+	}
+
+	/* Reports that no body-local temp is referenced. */
+	return false;
+}
+
+/* Collects repeated cacheable subexpressions from an expression tree. */
+static void
+lir_vfor_cache_collect(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	int i;
+	bool eligible;
+	bool eq;
+
+	/* Strips grouping parentheses before inspecting the node. */
+	e = lir_vfor_strip_par(e);
+
+	/* Records eligible nodes in the candidate table. */
+	eligible = lir_vfor_cache_eligible(plan, e);
+	if (eligible) {
+		for (i = 0; i < plan->cache_candidate_count; i++) {
+			eq = lir_vfor_expr_equal(plan->cache_candidate[i].expr, e);
+			if (eq) {
+				plan->cache_candidate[i].count++;
+				break;
+			}
+		}
+
+		/* Adds a newly seen candidate when table space remains. */
+		if (i == plan->cache_candidate_count && i < VFOR_CACHE_CANDIDATE_MAX) {
+			plan->cache_candidate[i].expr = e;
+			plan->cache_candidate[i].count = 1;
+			plan->cache_candidate[i].size = lir_vfor_expr_size(e);
+			plan->cache_candidate_count++;
+		}
+	}
+
+	/* Recurses into child subexpressions. */
+	switch (e->type) {
+	case HIR_EXPR_TERM:
+		break;
+	case HIR_EXPR_CALL:
+		lir_vfor_cache_collect(plan, e->val.call.arg[0]);
+		break;
+	case HIR_EXPR_SELECT:
+		lir_vfor_cache_collect(plan, e->val.select.cond);
+		lir_vfor_cache_collect(plan, e->val.select.if_true);
+		lir_vfor_cache_collect(plan, e->val.select.if_false);
+		break;
+	case HIR_EXPR_PGATHER32:
+		lir_vfor_cache_collect(plan, e->val.gather.index);
+		break;
+	case HIR_EXPR_VINDUCTF32:
+		break;
+	default:
+		lir_vfor_cache_collect(plan, e->val.binary.expr[0]);
+		lir_vfor_cache_collect(plan, e->val.binary.expr[1]);
+		break;
+	}
+}
+
+/*
+ * Counts occurrences of needle in the same pure-expression walk used by
+ * cache collection.  Once a selected parent is materialized, all but one of
+ * its repeated evaluations disappear; this lets cache ranking charge that
+ * saving to nested candidates instead of selecting both parent and child.
+ */
+static int
+lir_vfor_expr_occurrences(
+	struct hir_expr *haystack,
+	struct hir_expr *needle)
+{
+	bool eq;
+	int count;
+
+	/* Strips grouping parentheses from both trees. */
+	haystack = lir_vfor_strip_par(haystack);
+	needle = lir_vfor_strip_par(needle);
+
+	/* Stops at an exact match so nested copies are not double-counted. */
+	eq = lir_vfor_expr_equal(haystack, needle);
+	if (eq)
+		return 1;
+
+	/* Sums occurrences across child subexpressions. */
+	switch (haystack->type) {
+	case HIR_EXPR_TERM:
+	case HIR_EXPR_VINDUCTF32:
+		return 0;
+	case HIR_EXPR_CALL:
+		return lir_vfor_expr_occurrences(haystack->val.call.arg[0], needle);
+	case HIR_EXPR_SELECT:
+		count = lir_vfor_expr_occurrences(haystack->val.select.cond, needle);
+		count += lir_vfor_expr_occurrences(haystack->val.select.if_true, needle);
+		count += lir_vfor_expr_occurrences(haystack->val.select.if_false, needle);
+		return count;
+	case HIR_EXPR_PGATHER32:
+		return lir_vfor_expr_occurrences(haystack->val.gather.index, needle);
+	default:
+		count = lir_vfor_expr_occurrences(haystack->val.binary.expr[0], needle);
+		count += lir_vfor_expr_occurrences(haystack->val.binary.expr[1], needle);
+		return count;
+	}
+}
+
+/* Returns the vreg of an already-emitted cached subexpression, or -1. */
+static int
+lir_vfor_cached_reg(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	int i;
+	bool eq;
+
+	/* Searches emitted cache entries for a structural match. */
+	for (i = 0; i < plan->cache_count; i++) {
+		if (!plan->cache[i].emitted)
+			continue;
+
+		eq = lir_vfor_expr_equal(plan->cache[i].expr, e);
+		if (eq)
+			return plan->cache[i].reg;
+	}
+
+	/* Reports that no emitted cache holds this expression. */
+	return -1;
+}
+
+/* Validates a logical vector register index against the architectural limit. */
+static int
+lir_vfor_physical_reg(
+	struct vfor_plan *plan,
+	int reg)
+{
+	UNUSED_PARAMETER(plan);
+
+	/* Accepts indices inside the 16-register vector file. */
+	if (reg >= 0 && reg < VFOR_VREG_MAX)
+		return reg;
+
+	/* Rejects out-of-range register indices. */
+	return -1;
+}
+
+/* Maps a TERM to its home vreg (constant or local). */
+static int
+lir_vfor_term_vreg(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	struct hir_term *t;
+	int i;
+	uint32_t bits;
+	int type;
+
+	t = e->val.term.term;
+
+	/* Looks up integer or float constants by raw bit pattern and type. */
+	if (t->type == HIR_TERM_INT || t->type == HIR_TERM_FLOAT) {
+		if (t->type == HIR_TERM_INT) {
+			type = NOCT_VALUE_INT;
+			bits = (uint32_t)t->val.i;
+		} else {
+			type = NOCT_VALUE_FLOAT;
+			memcpy(&bits, &t->val.f, sizeof(bits));
+		}
+
+		for (i = 0; i < plan->const_count; i++) {
+			if (plan->consts[i] == bits &&
+			    plan->const_type[i] == type)
+				return i;
+		}
+
+		return -1;
+	}
+
+	/* Looks up invariant and body-temporary locals by symbol name. */
+	if (t->type == HIR_TERM_SYMBOL) {
+		for (i = 0; i < plan->inv_count; i++) {
+			if (strcmp(plan->inv[i], t->val.symbol) == 0)
+				return plan->const_count + i;
+		}
+
+		for (i = 0; i < plan->temp_count; i++) {
+			if (strcmp(plan->temp[i], t->val.symbol) == 0)
+				return plan->const_count + plan->inv_count + i;
+		}
+	}
+
+	/* Reports an unplanned terminal. */
+	return -1;
+}
+
+/* Returns the resident home or cache vreg for an expression, or -1. */
+static int
+lir_vfor_value_vreg(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	/* Strips grouping parentheses before inspecting the node. */
+	e = lir_vfor_strip_par(e);
+
+	/* Resolves terminals directly to their home vreg. */
+	if (e->type == HIR_EXPR_TERM)
+		return lir_vfor_term_vreg(plan, e);
+
+	/* Resolves non-term expressions only when already cached. */
+	return lir_vfor_cached_reg(plan, e);
+}
+
+/*
+ * Selects A*B+C for the O3-only fused operation.  For two products the
+ * cheaper product to materialize as C is selected by the scratch model.
+ */
+static bool
+lir_vfor_fma_parts(
+	struct vfor_plan *plan,
+	struct hir_expr *e,
+	struct hir_expr **a,
+	struct hir_expr **b,
+	struct hir_expr **c)
+{
+	struct hir_expr *l;
+	struct hir_expr *r;
+	bool lm;
+	bool rm;
+	int expr_type;
+	int l_type;
+	int r_type;
+	int l_need;
+	int r_need;
+
+	/* Strips grouping parentheses before inspecting the addition. */
+	e = lir_vfor_strip_par(e);
+	if (lir_optimize_level < 3 || e->type != HIR_EXPR_PLUS)
+		return false;
+
+	expr_type = lir_vfor_expr_type(plan, e);
+	if (expr_type != NOCT_VALUE_FLOAT)
+		return false;
+
+	/* Checks whether either addend is a float multiplication. */
+	l = lir_vfor_strip_par(e->val.binary.expr[0]);
+	r = lir_vfor_strip_par(e->val.binary.expr[1]);
+	lm = false;
+	if (l->type == HIR_EXPR_MUL) {
+		l_type = lir_vfor_expr_type(plan, l);
+		if (l_type == NOCT_VALUE_FLOAT)
+			lm = true;
+	}
+
+	rm = false;
+	if (r->type == HIR_EXPR_MUL) {
+		r_type = lir_vfor_expr_type(plan, r);
+		if (r_type == NOCT_VALUE_FLOAT)
+			rm = true;
+	}
+
+	/* Refuses additions without a float product operand. */
+	if (!lm && !rm)
+		return false;
+
+	/* Picks the more expensive product as the fused multiplication. */
+	if (lm && rm) {
+		l_need = lir_vfor_scratch_need(plan, l);
+		r_need = lir_vfor_scratch_need(plan, r);
+		if (l_need < r_need) {
+			*a = lir_vfor_strip_par(r->val.binary.expr[0]);
+			*b = lir_vfor_strip_par(r->val.binary.expr[1]);
+			*c = l;
+		} else {
+			*a = lir_vfor_strip_par(l->val.binary.expr[0]);
+			*b = lir_vfor_strip_par(l->val.binary.expr[1]);
+			*c = r;
+		}
+	} else if (lm) {
+		*a = lir_vfor_strip_par(l->val.binary.expr[0]);
+		*b = lir_vfor_strip_par(l->val.binary.expr[1]);
+		*c = r;
+	} else {
+		*a = lir_vfor_strip_par(r->val.binary.expr[0]);
+		*b = lir_vfor_strip_par(r->val.binary.expr[1]);
+		*c = l;
+	}
+
+	/* Succeeded: returns the chosen fused multiply-add operands. */
+	return true;
+}
+
+/* Computes scratch slots needed for simultaneously resident FMA factors. */
+static int
+lir_vfor_fma_factor_need(
+	struct vfor_plan *plan,
+	struct hir_expr *a,
+	struct hir_expr *b)
+{
+	int an;
+	int bn;
+	int ab;
+	int ba;
+	int va;
+	int vb;
+	bool av;
+	bool bv;
+
+	/* Checks whether either factor already resides in a vreg. */
+	va = lir_vfor_value_vreg(plan, a);
+	vb = lir_vfor_value_vreg(plan, b);
+	av = va >= 0;
+	bv = vb >= 0;
+	if (av && bv)
+		return 0;
+
+	/* Computes scratch depths when one or both factors must be built. */
+	an = lir_vfor_scratch_need(plan, a);
+	bn = lir_vfor_scratch_need(plan, b);
+	if (av)
+		return 1 + bn;
+	if (bv)
+		return 1 + an;
+
+	/* Evaluates whichever factor ordering requires fewer peak slots. */
+	if (1 + an > 2 + bn)
+		ab = 1 + an;
+	else
+		ab = 2 + bn;
+
+	if (1 + bn > 2 + an)
+		ba = 1 + bn;
+	else
+		ba = 2 + an;
+
+	if (ab < ba)
+		return ab;
+
+	return ba;
+}
+
+/*
+ * Computes scratch vregs needed in addition to the destination.
+ * Cached values and terms are already resident; this mirrors lir_vfor_expr().
+ */
+static int
+lir_vfor_scratch_need(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	struct hir_expr *l;
+	struct hir_expr *r;
+	struct hir_expr *fa;
+	struct hir_expr *fb;
+	struct hir_expr *fc;
+	int ln;
+	int rn;
+	int cn;
+	int fn;
+	int tn;
+	int fn2;
+	int need;
+	int cached;
+	int va;
+	int vb;
+	bool lv;
+	bool rv;
+	bool is_fma;
+
+	/* Strips grouping parentheses and returns 0 for resident values. */
+	e = lir_vfor_strip_par(e);
+	if (e->type == HIR_EXPR_TERM)
+		return 0;
+
+	cached = lir_vfor_cached_reg(plan, e);
+	if (cached >= 0)
+		return 0;
+
+	/* Accounts for fused multiply-add scratch demand at O3. */
+	is_fma = lir_vfor_fma_parts(plan, e, &fa, &fb, &fc);
+	if (is_fma) {
+		cn = lir_vfor_scratch_need(plan, fc);
+		fn = lir_vfor_fma_factor_need(plan, fa, fb);
+		if (cn > fn)
+			return cn;
+
+		return fn;
+	}
+
+	/* Computes scratch need by operator shape. */
+	switch (e->type) {
+	case HIR_EXPR_PLOAD32:
+	case HIR_EXPR_PLOADF32:
+	case HIR_EXPR_VINDUCTF32:
+		return 0;
+	case HIR_EXPR_PGATHER32:
+		return lir_vfor_scratch_need(plan, e->val.gather.index);
+	case HIR_EXPR_CALL:
+		return lir_vfor_scratch_need(plan, e->val.call.arg[0]);
+	case HIR_EXPR_SELECT:
+		cn = lir_vfor_scratch_need(plan, e->val.select.cond);
+		tn = 1 + lir_vfor_scratch_need(plan, e->val.select.if_true);
+		fn2 = 2 + lir_vfor_scratch_need(plan, e->val.select.if_false);
+		if (cn > tn)
+			need = cn;
+		else
+			need = tn;
+		if (need > fn2)
+			return need;
+
+		return fn2;
+	case HIR_EXPR_LT:
+	case HIR_EXPR_LTE:
+	case HIR_EXPR_GT:
+	case HIR_EXPR_GTE:
+	case HIR_EXPR_EQ:
+	case HIR_EXPR_NEQ:
+		ln = lir_vfor_scratch_need(plan, e->val.binary.expr[0]);
+		rn = 1 + lir_vfor_scratch_need(plan, e->val.binary.expr[1]);
+		if (ln > rn)
+			return ln;
+
+		return rn;
+	case HIR_EXPR_SHL:
+	case HIR_EXPR_SHR:
+		return lir_vfor_scratch_need(plan, e->val.binary.expr[0]);
+	default:
+		break;
+	}
+
+	/* Computes scratch need for general binary arithmetic/bitwise ops. */
+	l = lir_vfor_strip_par(e->val.binary.expr[0]);
+	r = lir_vfor_strip_par(e->val.binary.expr[1]);
+	va = lir_vfor_value_vreg(plan, l);
+	vb = lir_vfor_value_vreg(plan, r);
+	lv = va >= 0;
+	rv = vb >= 0;
+	ln = lir_vfor_scratch_need(plan, l);
+	rn = lir_vfor_scratch_need(plan, r);
+	if (lv && rv)
+		return 0;
+	if (!lv && rv)
+		return ln;
+	if (lv && !rv) {
+		if (e->type != HIR_EXPR_MINUS && e->type != HIR_EXPR_DIV)
+			return rn;
+
+		return 1 + rn;
+	}
+
+	if (ln > 1 + rn)
+		return ln;
+
+	return 1 + rn;
+}
+
+/* Verifies that homes, caches, and expression scratch fit in 16 vregs. */
+static bool
+lir_vfor_plan_fits(
+	struct vfor_plan *plan,
+	struct hir_block *block,
+	int home_count)
+{
+	struct hir_stmt *stmt;
+	struct hir_expr *rhs;
+	const char *sym;
+	int i;
+	int need;
+	int peak;
+	int mn;
+	bool reads_self;
+
+	/* Reserves homes and header caches before the expression stack. */
+	plan->stack_base = home_count + plan->cache_count;
+	if (plan->stack_base > VFOR_VREG_MAX)
+		return false;
+
+	peak = plan->stack_base;
+	for (i = 0; i < plan->cache_count; i++) {
+		plan->cache[i].reg = home_count + i;
+		plan->cache[i].emitted = false;
+	}
+
+	/* A cache may consume only caches materialized before it. */
+	for (i = 0; i < plan->cache_count; i++) {
+		need = lir_vfor_scratch_need(plan, plan->cache[i].expr);
+		if (need > 0 && plan->stack_base + need > VFOR_VREG_MAX)
+			return false;
+		if (plan->stack_base + need > peak)
+			peak = plan->stack_base + need;
+
+		plan->cache[i].emitted = true;
+	}
+
+	/* Checks peak stack usage across every statement in the loop body. */
+	for (stmt = block->val.for_.inner->val.basic.stmt_list;
+	     stmt != NULL;
+	     stmt = stmt->next) {
+		rhs = lir_vfor_strip_par(stmt->rhs);
+		need = lir_vfor_scratch_need(plan, rhs);
+		if (stmt->lhs->type == HIR_EXPR_TERM) {
+			sym = stmt->lhs->val.term.term->val.symbol;
+			reads_self = lir_vfor_expr_reads(stmt->rhs, sym);
+			if (reads_self)
+				need++;
+			if (need > 0 && plan->stack_base + need > VFOR_VREG_MAX)
+				return false;
+			if (plan->stack_base + need > peak)
+				peak = plan->stack_base + need;
+		} else if (rhs->type != HIR_EXPR_TERM) {
+			/* The store value itself occupies stack_base. */
+			if (plan->stack_base + 1 + need > VFOR_VREG_MAX)
+				return false;
+			if (plan->stack_base + 1 + need > peak)
+				peak = plan->stack_base + 1 + need;
+
+			if (stmt->lhs->type == HIR_EXPR_PMASKSTORE32) {
+				mn = lir_vfor_scratch_need(plan, stmt->lhs->val.mask_store.mask);
+				/* Value lives in stack_base, mask in stack_base+1. */
+				if (plan->stack_base + 2 + mn > VFOR_VREG_MAX)
+					return false;
+				if (plan->stack_base + 2 + mn > peak)
+					peak = plan->stack_base + 2 + mn;
+			}
+		}
+	}
+
+	/* Resets emitted flags so the codegen pass starts clean. */
+	for (i = 0; i < plan->cache_count; i++)
+		plan->cache[i].emitted = false;
+
+	if (peak > 0)
+		plan->required_vregs = peak;
+	else
+		plan->required_vregs = 1;
+
+	/* Succeeded: the plan fits within the vector register budget. */
+	return true;
+}
+
+/* Collects constants, locals, and native tier requirements from an expr. */
+static bool
+lir_vfor_collect(
+	struct vfor_plan *plan,
+	struct hir_expr *e)
+{
+	int i;
+	int type;
+	uint32_t v;
+	const char *sym;
+	bool ok;
+
+	/* Dispatches collection by expression node kind. */
+	switch (e->type) {
+	case HIR_EXPR_TERM:
+		if (e->val.term.term->type == HIR_TERM_INT ||
+		    e->val.term.term->type == HIR_TERM_FLOAT) {
+			if (e->val.term.term->type == HIR_TERM_FLOAT) {
+				type = NOCT_VALUE_FLOAT;
+				memcpy(&v, &e->val.term.term->val.f, sizeof(v));
+			} else {
+				type = NOCT_VALUE_INT;
+				v = (uint32_t)e->val.term.term->val.i;
+			}
+
+			for (i = 0; i < plan->const_count; i++) {
+				if (plan->consts[i] == v &&
+				    plan->const_type[i] == type)
+					return true;
+			}
+
+			if (plan->const_count >= VFOR_MAX_CONSTS)
+				return false;
+
+			plan->consts[plan->const_count] = v;
+			plan->const_type[plan->const_count] = (uint8_t)type;
+			plan->const_count++;
+			return true;
+		}
+
+		if (e->val.term.term->type == HIR_TERM_SYMBOL) {
+			sym = e->val.term.term->val.symbol;
+			for (i = 0; i < plan->temp_count; i++) {
+				if (strcmp(plan->temp[i], sym) == 0)
+					return true;
+			}
+
+			for (i = 0; i < plan->inv_count; i++) {
+				if (strcmp(plan->inv[i], sym) == 0)
+					return true;
+			}
+
+			if (plan->inv_count >= VFOR_MAX_LOCALS)
+				return false;
+
+			plan->inv[plan->inv_count] = sym;
+			plan->inv_type[plan->inv_count] =
+				(uint8_t)lir_vfor_local_type(plan, sym);
+			plan->inv_count++;
+			return true;
+		}
+
+		return false;
+	case HIR_EXPR_PAR:
+		return lir_vfor_collect(plan, e->val.unary.expr);
+	case HIR_EXPR_CALL:
+		if (e->val.call.arg_count != 1)
+			return false;
+
+		ok = lir_vfor_collect(plan, e->val.call.arg[0]);
+		if (!ok)
+			return false;
+
+		return true;
+	case HIR_EXPR_SELECT:
+		ok = lir_vfor_collect(plan, e->val.select.cond);
+		if (!ok)
+			return false;
+
+		ok = lir_vfor_collect(plan, e->val.select.if_true);
+		if (!ok)
+			return false;
+
+		ok = lir_vfor_collect(plan, e->val.select.if_false);
+		if (!ok)
+			return false;
+
+		return true;
+	case HIR_EXPR_PLOAD32:
+	case HIR_EXPR_PLOADF32:
+		/* Base local + bare-counter index require no vreg operands. */
+		return true;
+	case HIR_EXPR_PGATHER32:
+		/* Gather forces scalar fallback unless the backend supports it. */
+		plan->force_scalar = true;
+		plan->native_requirements |= VINDEX_REQUIRE_GATHER;
+		return lir_vfor_collect(plan, e->val.gather.index);
+	case HIR_EXPR_VINDUCTF32:
+		/* State and step are scalar tmpvars encoded in the opcode. */
+		plan->force_scalar = true;
+		plan->native_requirements |= VINDEX_REQUIRE_INDUCT;
+		return true;
+	case HIR_EXPR_SHL:
+	case HIR_EXPR_SHR:
+		/* The shift count is an immediate, not a vector operand. */
+		return lir_vfor_collect(plan, e->val.binary.expr[0]);
+	default:
+		ok = lir_vfor_collect(plan, e->val.binary.expr[0]);
+		if (!ok)
+			return false;
+
+		ok = lir_vfor_collect(plan, e->val.binary.expr[1]);
+		if (!ok)
+			return false;
+
+		return true;
+	}
+}
+
+/* Emits one vector opcode with mixed u16/imm8 operands. */
+static bool
+lir_vfor_put3(
+	int op,
+	int a_is_imm8,
+	int a,
+	int b_is_imm8,
+	int b,
+	int c_is_imm8,
+	int c,
+	int c_present)
+{
+	bool ok;
+
+	/* Writes the opcode byte. */
+	ok = lir_put_opcode((uint8_t)op);
+	if (!ok)
+		return false;
+
+	/* Writes operand A as imm8 or tmpvar. */
+	if (a_is_imm8) {
+		ok = lir_put_imm8((uint8_t)a);
+		if (!ok)
+			return false;
+	} else {
+		ok = lir_put_tmpvar((uint16_t)a);
+		if (!ok)
+			return false;
+	}
+
+	/* Writes operand B as imm8 or tmpvar. */
+	if (b_is_imm8) {
+		ok = lir_put_imm8((uint8_t)b);
+		if (!ok)
+			return false;
+	} else {
+		ok = lir_put_tmpvar((uint16_t)b);
+		if (!ok)
+			return false;
+	}
+
+	/* Stops early for two-operand vector instructions. */
+	if (!c_present)
+		return true;
+
+	/* Writes operand C as imm8 or tmpvar. */
+	if (c_is_imm8) {
+		ok = lir_put_imm8((uint8_t)c);
+		if (!ok)
+			return false;
+	} else {
+		ok = lir_put_tmpvar((uint16_t)c);
+		if (!ok)
+			return false;
+	}
+
+	/* Succeeded: wrote the full instruction encoding. */
+	return true;
+}
+
+/* Checks whether the expression reads the given symbol anywhere. */
+static bool
+lir_vfor_expr_reads(
+	struct hir_expr *e,
+	const char *sym)
+{
+	uint32_t i;
+	bool reads;
+
+	/* Walks the expression tree looking for symbol references. */
+	switch (e->type) {
+	case HIR_EXPR_TERM:
+		if (e->val.term.term->type != HIR_TERM_SYMBOL)
+			return false;
+		if (strcmp(e->val.term.term->val.symbol, sym) == 0)
+			return true;
+
+		return false;
+	case HIR_EXPR_PAR:
+		return lir_vfor_expr_reads(e->val.unary.expr, sym);
+	case HIR_EXPR_CALL:
+		for (i = 0; i < e->val.call.arg_count; i++) {
+			reads = lir_vfor_expr_reads(e->val.call.arg[i], sym);
+			if (reads)
+				return true;
+		}
+
+		return false;
+	case HIR_EXPR_SELECT:
+		reads = lir_vfor_expr_reads(e->val.select.cond, sym);
+		if (reads)
+			return true;
+
+		reads = lir_vfor_expr_reads(e->val.select.if_true, sym);
+		if (reads)
+			return true;
+
+		reads = lir_vfor_expr_reads(e->val.select.if_false, sym);
+		if (reads)
+			return true;
+
+		return false;
+	case HIR_EXPR_PGATHER32:
+		return lir_vfor_expr_reads(e->val.gather.index, sym);
+	case HIR_EXPR_VINDUCTF32:
+		return lir_vfor_expr_reads(e->val.binary.expr[1], sym);
+	case HIR_EXPR_PLOAD32:
+	case HIR_EXPR_PLOADF32:
+		return false;
+	default:
+		reads = lir_vfor_expr_reads(e->val.binary.expr[0], sym);
+		if (reads)
+			return true;
+
+		reads = lir_vfor_expr_reads(e->val.binary.expr[1], sym);
+		if (reads)
+			return true;
+
+		return false;
+	}
+}
+
+/* Maps an HIR comparison operator to its vector compare predicate code. */
+static int
+lir_vfor_compare_predicate(
+	int hir_type)
+{
+	/* Translates each relational operator to its VCMP predicate. */
+	switch (hir_type) {
+	case HIR_EXPR_EQ:
+		return VCMP_EQ;
+	case HIR_EXPR_NEQ:
+		return VCMP_NE;
+	case HIR_EXPR_LT:
+		return VCMP_LT;
+	case HIR_EXPR_LTE:
+		return VCMP_LE;
+	case HIR_EXPR_GT:
+		return VCMP_GT;
+	case HIR_EXPR_GTE:
+		return VCMP_GE;
+	default:
+		return -1;
+	}
+}
+
+/*
+ * Recognizes the signed clamp shapes produced by transactional if-conversion.
+ * Keep this target-independent: the source has signed Noct ints even though
+ * the reference C kernel happens to use unsigned pixel intermediates.
+ */
+static bool
+lir_vfor_select_minmax(
+	struct vfor_plan *plan,
+	struct hir_expr *e,
+	int *op,
+	struct hir_expr **x,
+	struct hir_expr **bound)
+{
+	struct hir_expr *cond;
+	struct hir_expr *l;
+	struct hir_expr *r;
+	struct hir_expr *t;
+	struct hir_expr *f;
+	int lt;
+	int rt;
+	int tt;
+	int ft;
+	bool tr;
+	bool fl;
+	bool tl;
+	bool fr;
+
+	/* Requires a SELECT driven by a strict integer inequality. */
+	if (e->type != HIR_EXPR_SELECT)
+		return false;
+
+	cond = lir_vfor_strip_par(e->val.select.cond);
+	if (cond->type != HIR_EXPR_LT && cond->type != HIR_EXPR_GT)
+		return false;
+
+	/* Extracts and type-checks all four clamp operands as integers. */
+	l = lir_vfor_strip_par(cond->val.binary.expr[0]);
+	r = lir_vfor_strip_par(cond->val.binary.expr[1]);
+	t = lir_vfor_strip_par(e->val.select.if_true);
+	f = lir_vfor_strip_par(e->val.select.if_false);
+	lt = lir_vfor_expr_type(plan, l);
+	if (lt != NOCT_VALUE_INT)
+		return false;
+
+	rt = lir_vfor_expr_type(plan, r);
+	if (rt != NOCT_VALUE_INT)
+		return false;
+
+	tt = lir_vfor_expr_type(plan, t);
+	if (tt != NOCT_VALUE_INT)
+		return false;
+
+	ft = lir_vfor_expr_type(plan, f);
+	if (ft != NOCT_VALUE_INT)
+		return false;
+
+	/* Compares arm expressions against the two condition sides. */
+	tr = lir_vfor_expr_equal(t, r);
+	fl = lir_vfor_expr_equal(f, l);
+	tl = lir_vfor_expr_equal(t, l);
+	fr = lir_vfor_expr_equal(f, r);
+
+	/* Matches x > C ? C : x or C < x ? C : x as signed minimum. */
+	if ((cond->type == HIR_EXPR_GT && tr && fl) ||
+	    (cond->type == HIR_EXPR_LT && tl && fr)) {
+		*op = OP_VMINS32X4;
+		*x = f;
+		*bound = t;
+		return true;
+	}
+
+	/* Matches x < C ? C : x or C > x ? C : x as signed maximum. */
+	if ((cond->type == HIR_EXPR_LT && tr && fl) ||
+	    (cond->type == HIR_EXPR_GT && tl && fr)) {
+		*op = OP_VMAXS32X4;
+		*x = f;
+		*bound = t;
+		return true;
+	}
+
+	/* Reports that the select is not a recognized clamp pattern. */
+	return false;
+}
+
+/* Emits a fused multiply-add sequence for A*B+C. */
+static bool
+lir_vfor_emit_fma(
+	struct vfor_plan *plan,
+	int dst,
+	int sp,
+	struct hir_expr *e)
+{
+	struct hir_expr *a;
+	struct hir_expr *b;
+	struct hir_expr *c;
+	struct hir_expr *tmp;
+	int va;
+	int vb;
+	int an;
+	int bn;
+	int ab;
+	int ba;
+	bool ok;
+
+	/* Splits the addition into FMA factors and addend. */
+	ok = lir_vfor_fma_parts(plan, e, &a, &b, &c);
+	if (!ok)
+		return false;
+
+	/* Evaluates the addend directly into the destination register. */
+	ok = lir_vfor_expr(plan, dst, sp, c);
+	if (!ok)
+		return false;
+
+	/* Orders non-resident factors to minimize peak scratch depth. */
+	va = lir_vfor_value_vreg(plan, a);
+	vb = lir_vfor_value_vreg(plan, b);
+	if (va < 0 && vb < 0) {
+		an = lir_vfor_scratch_need(plan, a);
+		bn = lir_vfor_scratch_need(plan, b);
+		if (1 + an > 2 + bn)
+			ab = 1 + an;
+		else
+			ab = 2 + bn;
+
+		if (1 + bn > 2 + an)
+			ba = 1 + bn;
+		else
+			ba = 2 + an;
+
+		if (ba < ab) {
+			tmp = a;
+			a = b;
+			b = tmp;
+		}
+	}
+
+	/* Materializes factor A if it is not already in a home/cache vreg. */
+	va = lir_vfor_value_vreg(plan, a);
+	if (va < 0) {
+		va = lir_vfor_physical_reg(plan, sp);
+		if (va < 0) {
+			lir_fatal(N_TR("SIMD FMA: vreg stack overflow."));
+			return false;
+		}
+
+		ok = lir_vfor_expr(plan, va, sp + 1, a);
+		if (!ok)
+			return false;
+
+		sp++;
+	}
+
+	/* Materializes factor B if it is not already in a home/cache vreg. */
+	vb = lir_vfor_value_vreg(plan, b);
+	if (vb < 0) {
+		vb = lir_vfor_physical_reg(plan, sp);
+		if (vb < 0) {
+			lir_fatal(N_TR("SIMD FMA: vreg stack overflow."));
+			return false;
+		}
+
+		ok = lir_vfor_expr(plan, vb, sp + 1, b);
+		if (!ok)
+			return false;
+	}
+
+	/* Emits OP_VFMAF32X4 dst, va, vb, dst. */
+	ok = lir_put_opcode(OP_VFMAF32X4);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8((uint8_t)dst);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8((uint8_t)va);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8((uint8_t)vb);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8((uint8_t)dst);
+	if (!ok)
+		return false;
+
+	/* Succeeded: emitted the fused multiply-add instruction. */
+	return true;
+}
+
+/*
+ * Evaluates a vector expression into dst (always a stack slot or a
+ * destination the expression provably does not read; the statement
+ * lowering guarantees this).  sp = first free stack vreg.  The
+ * strategy and its slot-need formula MUST mirror hir_opt_simd.c's
+ * simd_check_expr(): non-term left operands (and, for commutative
+ * ops, lone non-term right operands) are built in the destination
+ * itself; only a second concurrent subtree takes a stack slot.
+ */
+static bool
+lir_vfor_expr(
+	struct vfor_plan *plan,
+	int dst,
+	int sp,
+	struct hir_expr *e)
+{
+	int op;
+	int cached;
+	int src;
+	int base_tmpvar;
+	int base;
+	int plen;
+	int state;
+	int step;
+	int va;
+	int vb;
+	int pred;
+	int cmpop;
+	int vm;
+	int vt;
+	int vf;
+	int minmax_op;
+	int vx;
+	int count;
+	int intrinsic;
+	int expr_type;
+	int l_type;
+	int rhs_sp;
+	bool ok;
+	bool is_minmax;
+	bool is_fma;
+	bool commutative;
+	bool lvalue;
+	bool rvalue;
+	struct hir_expr *arg;
+	struct hir_expr *l;
+	struct hir_expr *r;
+	struct hir_expr *minmax_x;
+	struct hir_expr *minmax_bound;
+	struct hir_expr *t;
+	struct hir_expr *f;
+	struct hir_expr *x;
+	struct hir_expr *fma_a;
+	struct hir_expr *fma_b;
+	struct hir_expr *fma_c;
+	struct hir_expr *shifted;
+	struct hir_expr *mask;
+	struct hir_expr *opaque;
+	struct hir_expr *other;
+
+	/* Strips grouping parentheses and validates the destination slot. */
+	e = lir_vfor_strip_par(e);
+	dst = lir_vfor_physical_reg(plan, dst);
+	if (dst < 0) {
+		lir_fatal(N_TR("SIMD: vreg stack overflow."));
+		return false;
+	}
+
+	/* Reuses an already-materialized header cache when present. */
+	cached = lir_vfor_cached_reg(plan, e);
+	if (cached >= 0) {
+		if (cached == dst)
+			return true;
+
+		return lir_vfor_put3(OP_VMOV128, 1, dst, 1, cached, 0, 0, 0);
+	}
+
+	/* Lowers the expression by HIR node kind. */
+	switch (e->type) {
+	case HIR_EXPR_TERM:
+		src = lir_vfor_term_vreg(plan, e);
+		if (src < 0) {
+			lir_fatal(N_TR("SIMD: unplanned term."));
+			return false;
+		}
+		if (src == dst)
+			return true;
+
+		return lir_vfor_put3(OP_VMOV128, 1, dst, 1, src, 0, 0, 0);
+	case HIR_EXPR_PLOAD32:
+	case HIR_EXPR_PLOADF32:
+		base_tmpvar = lir_get_local_index(plan->loop, e->val.binary.expr[0]->val.term.term->val.symbol);
+		if (e->type == HIR_EXPR_PLOADF32)
+			op = OP_VLOADF32X4;
+		else
+			op = OP_VLOADI32X4;
+
+		return lir_vfor_put3(op, 1, dst, 0, base_tmpvar, 0, plan->counter_tmpvar, 1);
+	case HIR_EXPR_PGATHER32:
+		base = lir_get_local_index(plan->loop,
+					   e->val.gather.base->val.term.term->val.symbol);
+		plen = lir_get_local_index(plan->loop,
+					   e->val.gather.length->val.term.term->val.symbol);
+		ok = lir_vfor_expr(plan, dst, sp, e->val.gather.index);
+		if (!ok)
+			return false;
+
+		ok = lir_put_opcode(OP_VGATHERI32X4_CHECKED);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)dst);
+		if (!ok)
+			return false;
+
+		ok = lir_put_tmpvar((uint16_t)base);
+		if (!ok)
+			return false;
+
+		ok = lir_put_tmpvar((uint16_t)plen);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)dst);
+		if (!ok)
+			return false;
+
+		return true;
+	case HIR_EXPR_VINDUCTF32:
+		state = lir_get_local_index(plan->loop,
+					    e->val.binary.expr[0]->val.term.term->val.symbol);
+		step = lir_get_local_index(plan->loop,
+					   e->val.binary.expr[1]->val.term.term->val.symbol);
+		ok = lir_put_opcode(OP_VINDUCTF32X4);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)dst);
+		if (!ok)
+			return false;
+
+		ok = lir_put_tmpvar((uint16_t)state);
+		if (!ok)
+			return false;
+
+		ok = lir_put_tmpvar((uint16_t)step);
+		if (!ok)
+			return false;
+
+		return true;
+	case HIR_EXPR_CALL:
+		arg = lir_vfor_strip_par(e->val.call.arg[0]);
+		src = lir_vfor_value_vreg(plan, arg);
+		if (src < 0) {
+			ok = lir_vfor_expr(plan, dst, sp, arg);
+			if (!ok)
+				return false;
+
+			src = dst;
+		}
+
+		intrinsic = hir_get_intrinsic_call(e);
+		if (intrinsic == HIR_INTRINSIC_FLOAT_FROM)
+			op = OP_VCVTI32F32X4;
+		else
+			op = OP_VCVTF32I32X4;
+
+		return lir_vfor_put3(op, 1, dst, 1, src, 0, 0, 0);
+	case HIR_EXPR_LT:
+	case HIR_EXPR_LTE:
+	case HIR_EXPR_GT:
+	case HIR_EXPR_GTE:
+	case HIR_EXPR_EQ:
+	case HIR_EXPR_NEQ:
+		l = lir_vfor_strip_par(e->val.binary.expr[0]);
+		r = lir_vfor_strip_par(e->val.binary.expr[1]);
+		va = lir_vfor_value_vreg(plan, l);
+		if (va < 0) {
+			ok = lir_vfor_expr(plan, dst, sp, l);
+			if (!ok)
+				return false;
+
+			va = dst;
+		}
+
+		vb = lir_vfor_value_vreg(plan, r);
+		if (vb < 0) {
+			vb = lir_vfor_physical_reg(plan, sp);
+			if (vb < 0) {
+				lir_fatal(N_TR("SIMD: vreg stack overflow."));
+				return false;
+			}
+
+			ok = lir_vfor_expr(plan, vb, sp + 1, r);
+			if (!ok)
+				return false;
+		}
+
+		pred = lir_vfor_compare_predicate(e->type);
+		l_type = lir_vfor_expr_type(plan, l);
+		if (l_type == NOCT_VALUE_FLOAT)
+			cmpop = OP_VCMPF32X4;
+		else
+			cmpop = OP_VCMPI32X4;
+
+		ok = lir_put_opcode((uint8_t)cmpop);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)dst);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)va);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)vb);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)pred);
+		if (!ok)
+			return false;
+
+		return true;
+	case HIR_EXPR_SELECT:
+		t = lir_vfor_strip_par(e->val.select.if_true);
+		f = lir_vfor_strip_par(e->val.select.if_false);
+
+		/* Lowers integer clamp selects to signed vector min/max. */
+		is_minmax = lir_vfor_select_minmax(plan, e, &minmax_op, &minmax_x, &minmax_bound);
+		if (is_minmax) {
+			vx = lir_vfor_value_vreg(plan, minmax_x);
+			vb = lir_vfor_value_vreg(plan, minmax_bound);
+			if (vx < 0) {
+				ok = lir_vfor_expr(plan, dst, sp, minmax_x);
+				if (!ok)
+					return false;
+
+				vx = dst;
+			}
+
+			if (vb < 0) {
+				if (vx == dst) {
+					vb = lir_vfor_physical_reg(plan, sp);
+					if (vb < 0)
+						return false;
+
+					ok = lir_vfor_expr(plan, vb, sp + 1, minmax_bound);
+					if (!ok)
+						return false;
+				} else {
+					/*
+					 * Min/max is commutative: build the complex bound
+					 * in dst so legacy two-address lowering is safe.
+					 */
+					ok = lir_vfor_expr(plan, dst, sp, minmax_bound);
+					if (!ok)
+						return false;
+
+					vb = vx;
+					vx = dst;
+				}
+			}
+
+			return lir_vfor_put3(minmax_op, 1, dst, 1, vx, 1, vb, 1);
+		}
+
+		/* Evaluates general select mask, true arm, and false arm. */
+		ok = lir_vfor_expr(plan, dst, sp, e->val.select.cond);
+		if (!ok)
+			return false;
+
+		vm = dst;
+		vt = lir_vfor_value_vreg(plan, t);
+		if (vt < 0) {
+			vt = lir_vfor_physical_reg(plan, sp);
+			if (vt < 0)
+				return false;
+
+			ok = lir_vfor_expr(plan, vt, sp + 1, t);
+			if (!ok)
+				return false;
+		}
+
+		vf = lir_vfor_value_vreg(plan, f);
+		if (vf < 0) {
+			vf = lir_vfor_physical_reg(plan, sp + 1);
+			if (vf < 0)
+				return false;
+
+			ok = lir_vfor_expr(plan, vf, sp + 2, f);
+			if (!ok)
+				return false;
+		}
+
+		ok = lir_put_opcode(OP_VSELECT128);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)dst);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)vm);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)vt);
+		if (!ok)
+			return false;
+
+		ok = lir_put_imm8((uint8_t)vf);
+		if (!ok)
+			return false;
+
+		return true;
+	case HIR_EXPR_SHL:
+	case HIR_EXPR_SHR:
+		x = lir_vfor_strip_par(e->val.binary.expr[0]);
+		count = e->val.binary.expr[1]->val.term.term->val.i;
+		src = lir_vfor_value_vreg(plan, x);
+		if (src < 0) {
+			ok = lir_vfor_expr(plan, dst, sp, x);
+			if (!ok)
+				return false;
+
+			src = dst;
+		}
+
+		if (count == 0) {
+			if (src == dst)
+				return true;
+
+			return lir_vfor_put3(OP_VMOV128, 1, dst, 1, src, 0, 0, 0);
+		}
+
+		if (e->type == HIR_EXPR_SHL)
+			op = OP_VSHLI32X4;
+		else
+			op = OP_VSHRI32X4;
+
+		return lir_vfor_put3(op, 1, dst, 1, src, 1, count, 1);
+	case HIR_EXPR_PLUS:
+	case HIR_EXPR_MINUS:
+	case HIR_EXPR_MUL:
+	case HIR_EXPR_DIV:
+	case HIR_EXPR_AND:
+	case HIR_EXPR_OR:
+	case HIR_EXPR_XOR:
+		l = lir_vfor_strip_par(e->val.binary.expr[0]);
+		r = lir_vfor_strip_par(e->val.binary.expr[1]);
+		commutative = false;
+		if (e->type != HIR_EXPR_MINUS && e->type != HIR_EXPR_DIV)
+			commutative = true;
+
+		/* Lowers O3 float add-of-product patterns to fused multiply-add. */
+		if (e->type == HIR_EXPR_PLUS && lir_optimize_level >= 3) {
+			expr_type = lir_vfor_expr_type(plan, e);
+			if (expr_type == NOCT_VALUE_FLOAT) {
+				is_fma = lir_vfor_fma_parts(plan, e, &fma_a, &fma_b, &fma_c);
+				if (is_fma)
+					return lir_vfor_emit_fma(plan, dst, sp, e);
+			}
+		}
+
+		/*
+		 * A logical right shift by 24 already produces an 8-bit value;
+		 * the source-level & 0xff is redundant.
+		 */
+		if (e->type == HIR_EXPR_AND) {
+			shifted = NULL;
+			mask = NULL;
+			if (l->type == HIR_EXPR_SHR) {
+				shifted = l;
+				mask = r;
+			} else if (r->type == HIR_EXPR_SHR) {
+				shifted = r;
+				mask = l;
+			}
+
+			if (shifted != NULL &&
+			    mask->type == HIR_EXPR_TERM &&
+			    mask->val.term.term->type == HIR_TERM_INT &&
+			    mask->val.term.term->val.i == 255 &&
+			    shifted->val.binary.expr[1]->type == HIR_EXPR_TERM &&
+			    shifted->val.binary.expr[1]->val.term.term->type == HIR_TERM_INT &&
+			    shifted->val.binary.expr[1]->val.term.term->val.i == 24)
+				return lir_vfor_expr(plan, dst, sp, shifted);
+		}
+
+		/*
+		 * Preserve opaque-alpha intent as one portable vector immediate
+		 * operation.  ARM64 lowers this to one ORR-immediate.
+		 */
+#if defined(NOCT_ARCH_ARM64) ||  \
+    defined(NOCT_ARCH_X86_64) || \
+    defined(NOCT_ARCH_X86)
+		if (e->type == HIR_EXPR_OR) {
+			opaque = NULL;
+			other = NULL;
+			if (l->type == HIR_EXPR_SHL) {
+				opaque = l;
+				other = r;
+			} else if (r->type == HIR_EXPR_SHL) {
+				opaque = r;
+				other = l;
+			}
+
+			if (opaque != NULL &&
+			    opaque->val.binary.expr[0]->type == HIR_EXPR_TERM &&
+			    opaque->val.binary.expr[0]->val.term.term->type == HIR_TERM_INT &&
+			    opaque->val.binary.expr[0]->val.term.term->val.i == 255 &&
+			    opaque->val.binary.expr[1]->type == HIR_EXPR_TERM &&
+			    opaque->val.binary.expr[1]->val.term.term->type == HIR_TERM_INT &&
+			    opaque->val.binary.expr[1]->val.term.term->val.i == 24) {
+				ok = lir_vfor_expr(plan, dst, sp, other);
+				if (!ok)
+					return false;
+
+				ok = lir_put_opcode(OP_VORI32X4I);
+				if (!ok)
+					return false;
+
+				ok = lir_put_imm8((uint8_t)dst);
+				if (!ok)
+					return false;
+
+				ok = lir_put_imm8((uint8_t)dst);
+				if (!ok)
+					return false;
+
+				ok = lir_put_imm8(0xff);
+				if (!ok)
+					return false;
+
+				ok = lir_put_imm8(24);
+				if (!ok)
+					return false;
+
+				return true;
+			}
+		}
+#endif
+
+		/* Selects the vector arithmetic or bitwise opcode. */
+		switch (e->type) {
+		case HIR_EXPR_PLUS:
+			expr_type = lir_vfor_expr_type(plan, e);
+			if (expr_type == NOCT_VALUE_FLOAT)
+				op = OP_VADDF32X4;
+			else
+				op = OP_VADDI32X4;
+			break;
+		case HIR_EXPR_MINUS:
+			expr_type = lir_vfor_expr_type(plan, e);
+			if (expr_type == NOCT_VALUE_FLOAT)
+				op = OP_VSUBF32X4;
+			else
+				op = OP_VSUBI32X4;
+			break;
+		case HIR_EXPR_MUL:
+			expr_type = lir_vfor_expr_type(plan, e);
+			if (expr_type == NOCT_VALUE_FLOAT)
+				op = OP_VMULF32X4;
+			else
+				op = OP_VMULI32X4;
+			break;
+		case HIR_EXPR_DIV:
+			op = OP_VDIVF32X4;
+			break;
+		case HIR_EXPR_AND:
+			op = OP_VAND128;
+			break;
+		case HIR_EXPR_OR:
+			op = OP_VOR128;
+			break;
+		default:
+			op = OP_VXOR128;
+			break;
+		}
+
+		/* Emits the binary operation according to operand residency. */
+		va = lir_vfor_value_vreg(plan, l);
+		vb = lir_vfor_value_vreg(plan, r);
+		lvalue = va >= 0;
+		rvalue = vb >= 0;
+		if (lvalue && rvalue) {
+			/* dst is stack or an unread home: never == vb. */
+			return lir_vfor_put3(op, 1, dst, 1, va, 1, vb, 1);
+		}
+
+		if (!lvalue && rvalue) {
+			/* Builds the left side in dst and combines in place. */
+			ok = lir_vfor_expr(plan, dst, sp, l);
+			if (!ok)
+				return false;
+
+			return lir_vfor_put3(op, 1, dst, 1, dst, 1, vb, 1);
+		}
+
+		if (lvalue && !rvalue) {
+			if (commutative) {
+				/* Builds the right side in dst. */
+				ok = lir_vfor_expr(plan, dst, sp, r);
+				if (!ok)
+					return false;
+
+				return lir_vfor_put3(op, 1, dst, 1, dst, 1, va, 1);
+			}
+
+			/* SUB/DIV need operand order: rhs into a stack slot. */
+			rhs_sp = lir_vfor_physical_reg(plan, sp);
+			if (rhs_sp < 0) {
+				lir_fatal(N_TR("SIMD: vreg stack overflow."));
+				return false;
+			}
+
+			ok = lir_vfor_expr(plan, sp, sp + 1, r);
+			if (!ok)
+				return false;
+
+			return lir_vfor_put3(op, 1, dst, 1, va, 1, rhs_sp, 1);
+		}
+
+		/* Both non-term: left in dst, right in a stack slot. */
+		ok = lir_vfor_expr(plan, dst, sp, l);
+		if (!ok)
+			return false;
+
+		rhs_sp = lir_vfor_physical_reg(plan, sp);
+		if (rhs_sp < 0) {
+			lir_fatal(N_TR("SIMD: vreg stack overflow."));
+			return false;
+		}
+
+		ok = lir_vfor_expr(plan, sp, sp + 1, r);
+		if (!ok)
+			return false;
+
+		return lir_vfor_put3(op, 1, dst, 1, dst, 1, rhs_sp, 1);
+
+	default:
+		lir_fatal(N_TR("SIMD: unexpected vector expression."));
+		return false;
+	}
+}
+
+/* Lowers a vectorized strip-loop HIR block into vector LIR bytecode. */
+static bool
+lir_visit_vfor_block(
+	struct hir_block *block)
+{
+	struct vfor_plan plan;
+	uint32_t loop_addr;
+	int start_tmpvar;
+	int stop_tmpvar;
+	int remaining_tmpvar;
+	int guard_tmpvar;
+	int scratch_tmpvar;
+	struct hir_stmt *stmt;
+	int i;
+	int j;
+	int pick;
+	int best;
+	int best_count;
+	int best_score;
+	int score;
+	int store_count;
+	int effective_count;
+	int occurrences;
+	int home_count;
+	int idx;
+	int home;
+	int vs;
+	int vm;
+	int base_tmpvar;
+	int op;
+	int c_op;
+	int splat_op;
+	int lane_op;
+	uint8_t hint_flags;
+	bool requires_maskstore;
+	bool cache_selected[VFOR_CACHE_CANDIDATE_MAX];
+	struct vfor_cache_entry cache_swap;
+	bool ok;
+	bool fits;
+	bool have;
+	bool reads_temp;
+	bool reads_self;
+	const char *sym;
+	struct hir_expr *v;
+	struct hir_expr *base_expr;
+
+	assert(block->type == HIR_BLOCK_FOR);
+	assert(block->val.for_.is_vector);
+	assert(block->val.for_.inner != NULL);
+	assert(block->val.for_.inner->type == HIR_BLOCK_BASIC);
+
+	/* Initializes the strip-loop register and cache plan. */
+	block->addr = (uint32_t)bytecode_top;
+	memset(&plan, 0, sizeof(plan));
+	plan.loop = block;
+	plan.is_float = !block->val.for_.typed_int_region;
+	plan.counter = block->val.for_.counter_symbol;
+	plan.counter_tmpvar = lir_get_local_index(block, plan.counter);
+	store_count = 0;
+	requires_maskstore = false;
+	memset(cache_selected, 0, sizeof(cache_selected));
+
+	/* Collects constants, locals, and cache candidates from the body. */
+	for (stmt = block->val.for_.inner->val.basic.stmt_list;
+	     stmt != NULL;
+	     stmt = stmt->next) {
+		if (stmt->lhs->type == HIR_EXPR_TERM) {
+			sym = stmt->lhs->val.term.term->val.symbol;
+			have = false;
+			for (i = 0; i < plan.temp_count; i++) {
+				if (strcmp(plan.temp[i], sym) == 0) {
+					have = true;
+					break;
+				}
+			}
+
+			if (!have) {
+				if (plan.temp_count >= VFOR_MAX_LOCALS) {
+					lir_fatal(N_TR("SIMD: too many temps."));
+					return false;
+				}
+
+				plan.temp[plan.temp_count] = sym;
+				plan.temp_type[plan.temp_count] =
+					(uint8_t)lir_vfor_expr_type(&plan, stmt->rhs);
+				plan.temp_induction[plan.temp_count] =
+					stmt->rhs->type == HIR_EXPR_VINDUCTF32;
+				plan.temp_count++;
+			}
+
+			ok = lir_vfor_collect(&plan, stmt->rhs);
+			if (!ok)
+				return false;
+
+			lir_vfor_cache_collect(&plan, stmt->rhs);
+		} else {
+			/* PSTORE32/PSTOREF32: collects value and optional mask. */
+			ok = lir_vfor_collect(&plan, stmt->rhs);
+			if (!ok)
+				return false;
+
+			lir_vfor_cache_collect(&plan, stmt->rhs);
+			if (stmt->lhs->type == HIR_EXPR_PMASKSTORE32) {
+				requires_maskstore = true;
+				ok = lir_vfor_collect(
+					&plan,
+					stmt->lhs->val.mask_store.mask);
+				if (!ok)
+					return false;
+
+				lir_vfor_cache_collect(
+					&plan,
+					stmt->lhs->val.mask_store.mask);
+			}
+
+			store_count++;
+		}
+	}
+
+	/*
+	 * One-store vector bodies have no intervening memory clobber.  Select
+	 * repeated pure DAG nodes by saved emission work instead of source order.
+	 * Stable candidate index is the final tie-breaker, keeping bytecode
+	 * deterministic.
+	 */
+	if (store_count == 1) {
+		for (pick = 0; pick < VFOR_CACHE_MAX; pick++) {
+			best = -1;
+			best_count = 0;
+			best_score = 0;
+			for (i = 0; i < plan.cache_candidate_count; i++) {
+				if (cache_selected[i] ||
+				    plan.cache_candidate[i].count < 2)
+					continue;
+
+				reads_temp = lir_vfor_cache_reads_body_temp(
+					&plan,
+					plan.cache_candidate[i].expr);
+				if (reads_temp)
+					continue;
+
+				effective_count = plan.cache_candidate[i].count;
+				for (j = 0; j < plan.cache_count; j++) {
+					occurrences = lir_vfor_expr_occurrences(
+						plan.cache[j].expr,
+						plan.cache_candidate[i].expr);
+					if (occurrences > 0)
+						effective_count -=
+							(plan.cache[j].count - 1) *
+							occurrences;
+				}
+
+				if (effective_count < 2)
+					continue;
+
+				score = (effective_count - 1) * plan.cache_candidate[i].size;
+				if (score > best_score ||
+				    (score == best_score &&
+				     best >= 0 &&
+				     plan.cache_candidate[i].size >
+					plan.cache_candidate[best].size)) {
+					best = i;
+					best_count = effective_count;
+					best_score = score;
+				}
+			}
+
+			if (best < 0)
+				break;
+
+			cache_selected[best] = true;
+			plan.cache[plan.cache_count] =
+				plan.cache_candidate[best];
+			plan.cache_count++;
+
+			/*
+			 * Subsequent child scores must subtract only the
+			 * evaluations that remained when this parent was picked.
+			 */
+			plan.cache[plan.cache_count - 1].count = best_count;
+		}
+	}
+
+	/* Evicts lowest-benefit caches if the plan exceeds 16 vregs. */
+	home_count = plan.const_count + plan.inv_count + plan.temp_count;
+	while (plan.cache_count > 0) {
+		fits = lir_vfor_plan_fits(&plan, block, home_count);
+		if (fits)
+			break;
+
+		plan.cache_count--;
+	}
+
+	fits = lir_vfor_plan_fits(&plan, block, home_count);
+	if (!fits) {
+		lir_fatal(N_TR("SIMD: vreg budget exceeded."));
+		return false;
+	}
+
+	/*
+	 * Materialization must be child-before-parent even though selection was
+	 * benefit ordered.  Expression size is a deterministic topological proxy
+	 * for the pure tree grammar.
+	 */
+	for (i = 1; i < plan.cache_count; i++) {
+		for (j = i;
+		     j > 0 && plan.cache[j - 1].size > plan.cache[j].size;
+		     j--) {
+			cache_swap = plan.cache[j - 1];
+			plan.cache[j - 1] = plan.cache[j];
+			plan.cache[j] = cache_swap;
+		}
+	}
+
+	/* Re-verifies the vreg budget after topological cache ordering. */
+	fits = lir_vfor_plan_fits(&plan, block, home_count);
+	if (!fits) {
+		lir_fatal(N_TR("SIMD: ranked cache dependency plan exceeded vreg budget."));
+		return false;
+	}
+
+#ifdef DEBUG_VFOR
+	/*
+	 * Masked stores no longer inflate the architecture-neutral logical
+	 * register requirement.  Backends decide whether the whole region has a
+	 * native masked-store tier before emitting its first vector operation.
+	 */
+	selected_loads = 0;
+	for (i = 0; i < plan.cache_count; i++) {
+		ce = lir_vfor_strip_par(plan.cache[i].expr);
+		if (ce->type == HIR_EXPR_PLOAD32 ||
+		    ce->type == HIR_EXPR_PLOADF32)
+			selected_loads++;
+	}
+
+	printf("noct-lir-vfor: max=%d required=%d homes=%d candidates=%d caches=%d loads=%d stack=%d\n",
+	       VFOR_VREG_MAX,
+	       plan.required_vregs,
+	       i,
+	       plan.cache_candidate_count,
+	       plan.cache_count,
+	       selected_loads,
+	       plan.stack_base);
+#endif
+
+	/* Evaluates loop start and stop bounds once before entry. */
+	ok = lir_increment_tmpvar(&start_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_visit_expr(start_tmpvar, block->val.for_.start, block);
+	if (!ok)
+		return false;
+
+	ok = lir_increment_tmpvar(&stop_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_visit_expr(stop_tmpvar, block->val.for_.stop, block);
+	if (!ok)
+		return false;
+
+	/*
+	 * Skips the strip loop when the range is empty (dead in practice
+	 * because the strip guard already proved lo < mid).
+	 */
+	ok = lir_increment_tmpvar(&guard_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_opcode(OP_GTE);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)guard_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)start_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)stop_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_opcode(OP_JMPIFTRUE);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)guard_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_branch_addr(block->succ);
+	if (!ok)
+		return false;
+
+	lir_decrement_tmpvar(guard_tmpvar);
+
+	/* Initializes counter = start. */
+	ok = lir_put_opcode(OP_ASSIGN);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)plan.counter_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)start_tmpvar);
+	if (!ok)
+		return false;
+
+	/*
+	 * Initializes remaining = stop - start.  The strip-loop guard proves
+	 * a positive multiple of four, so the countdown latch is sufficient.
+	 */
+	ok = lir_increment_tmpvar(&remaining_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_opcode(OP_ISUB);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)remaining_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)stop_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)start_tmpvar);
+	if (!ok)
+		return false;
+
+	/*
+	 * Declares the logical-register requirement before the first vector
+	 * opcode.  flags=0 makes this an allocation declaration only; the
+	 * recurrent-loop index hint is emitted after the splat preheader.
+	 */
+	hint_flags = plan.native_requirements;
+	if (plan.force_scalar)
+		hint_flags |= VINDEX_FORCE_SCALAR;
+	if (requires_maskstore)
+		hint_flags |= VINDEX_REQUIRE_MASKSTORE;
+
+	ok = lir_put_opcode(OP_VINDEX_HINT);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)plan.counter_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)stop_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)remaining_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8((uint8_t)plan.required_vregs);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8(4);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8(hint_flags);
+	if (!ok)
+		return false;
+
+	/*
+	 * Preheader: splats constants and invariant locals.  The allocation
+	 * declaration above must precede every vector opcode so a backend with a
+	 * smaller native map can select its direct-scalar tier coherently.
+	 */
+	if (plan.const_count > 0) {
+		ok = lir_increment_tmpvar(&scratch_tmpvar);
+		if (!ok)
+			return false;
+
+		for (i = 0; i < plan.const_count; i++) {
+			if (plan.const_type[i] == NOCT_VALUE_FLOAT) {
+				c_op = OP_FCONST;
+				splat_op = OP_VSPLATF32;
+			} else {
+				c_op = OP_ICONST;
+				splat_op = OP_VSPLATI32;
+			}
+
+			ok = lir_put_opcode((uint8_t)c_op);
+			if (!ok)
+				return false;
+
+			ok = lir_put_tmpvar((uint16_t)scratch_tmpvar);
+			if (!ok)
+				return false;
+
+			ok = lir_put_imm32((uint32_t)plan.consts[i]);
+			if (!ok)
+				return false;
+
+			ok = lir_vfor_put3(splat_op, 1, i, 0, scratch_tmpvar, 0, 0, 0);
+			if (!ok)
+				return false;
+		}
+
+		lir_decrement_tmpvar(scratch_tmpvar);
+	}
+
+	/* Splats invariant locals into their assigned vector homes. */
+	for (i = 0; i < plan.inv_count; i++) {
+		idx = lir_get_local_index(block, plan.inv[i]);
+		if (plan.inv_type[i] == NOCT_VALUE_FLOAT)
+			splat_op = OP_VSPLATF32;
+		else
+			splat_op = OP_VSPLATI32;
+
+		ok = lir_vfor_put3(splat_op, 1, plan.const_count + i, 0, idx, 0, 0, 0);
+		if (!ok)
+			return false;
+	}
+
+	/*
+	 * Native backends scan from this second declaration through SUBJNZ to
+	 * reserve the counter and packed-base registers.
+	 */
+	hint_flags |= VINDEX_CURSOR_ONLY | VINDEX_WRITEBACK_STOP;
+	ok = lir_put_opcode(OP_VINDEX_HINT);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)plan.counter_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)stop_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)remaining_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8((uint8_t)plan.required_vregs);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8(4);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8(hint_flags);
+	if (!ok)
+		return false;
+
+	/* Marks the first recurrent body opcode address. */
+	loop_addr = (uint32_t)bytecode_top;
+
+	/*
+	 * Materializes the selected per-iteration value DAG in dependency
+	 * order.  Earlier entries become operands of later entries.
+	 */
+	for (i = 0; i < plan.cache_count; i++) {
+		ok = lir_vfor_expr(&plan, plan.cache[i].reg, plan.stack_base, plan.cache[i].expr);
+		if (!ok)
+			return false;
+
+		plan.cache[i].emitted = true;
+	}
+
+	/* Lowers each statement in the vectorized loop body. */
+	for (stmt = block->val.for_.inner->val.basic.stmt_list;
+	     stmt != NULL;
+	     stmt = stmt->next) {
+		if (stmt->lhs->type == HIR_EXPR_TERM) {
+			home = -1;
+			sym = stmt->lhs->val.term.term->val.symbol;
+			for (i = 0; i < plan.temp_count; i++) {
+				if (strcmp(plan.temp[i], sym) == 0) {
+					home = plan.const_count + plan.inv_count + i;
+					break;
+				}
+			}
+
+			assert(home >= 0);
+
+			reads_self = lir_vfor_expr_reads(stmt->rhs, sym);
+			if (reads_self) {
+				/*
+				 * Builds in a stack slot so the home remains
+				 * readable while evaluating the right-hand side.
+				 */
+				ok = lir_vfor_expr(&plan, plan.stack_base, plan.stack_base + 1, stmt->rhs);
+				if (!ok)
+					return false;
+
+				ok = lir_vfor_put3(OP_VMOV128, 1, home, 1, plan.stack_base, 0, 0, 0);
+				if (!ok)
+					return false;
+			} else {
+				ok = lir_vfor_expr(&plan, home, plan.stack_base, stmt->rhs);
+				if (!ok)
+					return false;
+			}
+		} else {
+			/* Lowers PSTORE32 / PSTOREF32 / PMASKSTORE32. */
+			v = lir_vfor_strip_par(stmt->rhs);
+			if (stmt->lhs->type == HIR_EXPR_PMASKSTORE32)
+				base_expr = stmt->lhs->val.mask_store.base;
+			else
+				base_expr = stmt->lhs->val.binary.expr[0];
+
+			base_tmpvar = lir_get_local_index(block, base_expr->val.term.term->val.symbol);
+			if (v->type == HIR_EXPR_TERM) {
+				vs = lir_vfor_term_vreg(&plan, v);
+				if (vs < 0) {
+					lir_fatal(N_TR("SIMD: unplanned term."));
+					return false;
+				}
+			} else {
+				ok = lir_vfor_expr(
+					&plan,
+					plan.stack_base,
+					plan.stack_base + 1,
+					stmt->rhs);
+				if (!ok)
+					return false;
+
+				vs = plan.stack_base;
+			}
+
+			if (stmt->lhs->type == HIR_EXPR_PMASKSTORE32) {
+				vm = lir_vfor_value_vreg(&plan, stmt->lhs->val.mask_store.mask);
+				if (vm < 0) {
+					vm = plan.stack_base + 1;
+					ok = lir_vfor_expr(&plan, vm, vm + 1, stmt->lhs->val.mask_store.mask);
+					if (!ok)
+						return false;
+				}
+
+				ok = lir_put_opcode(OP_VMASKSTOREI32X4);
+				if (!ok)
+					return false;
+
+				ok = lir_put_tmpvar((uint16_t)base_tmpvar);
+				if (!ok)
+					return false;
+
+				ok = lir_put_tmpvar((uint16_t)plan.counter_tmpvar);
+				if (!ok)
+					return false;
+
+				ok = lir_put_imm8((uint8_t)vs);
+				if (!ok)
+					return false;
+
+				ok = lir_put_imm8((uint8_t)vm);
+				if (!ok)
+					return false;
+			} else {
+				if (stmt->lhs->type == HIR_EXPR_PSTOREF32)
+					op = OP_VSTOREF32X4;
+				else
+					op = OP_VSTOREI32X4;
+
+				ok = lir_vfor_put3(op, 0, base_tmpvar, 0, plan.counter_tmpvar, 1, vs, 1);
+				if (!ok)
+					return false;
+			}
+		}
+	}
+
+	/* Advances counter by 4 and loops while remaining > 0. */
+	block->val.for_.inc_addr = (uint32_t)bytecode_top;
+	block->cont_addr = (uint32_t)bytecode_top;
+	ok = lir_put_opcode(OP_INC);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)plan.counter_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8(4);
+	if (!ok)
+		return false;
+
+	ok = lir_put_opcode(OP_SUBJNZ);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar((uint16_t)remaining_tmpvar);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm8(4);
+	if (!ok)
+		return false;
+
+	ok = lir_put_absolute_addr(loop_addr);
+	if (!ok)
+		return false;
+
+	/*
+	 * Extracts each non-induction temp's lane 3 (= iteration mid - 1,
+	 * the last executed strip iteration; the remainder loop overwrites
+	 * these when it runs at all).  OP_VINDUCT already wrote state after
+	 * lane 3.
+	 */
+	for (i = 0; i < plan.temp_count; i++) {
+		if (plan.temp_induction[i])
+			continue;
+
+		idx = lir_get_local_index(block, plan.temp[i]);
+		if (plan.temp_type[i] == NOCT_VALUE_FLOAT)
+			lane_op = OP_VGETLANEF32;
+		else
+			lane_op = OP_VGETLANEI32;
+
+		ok = lir_vfor_put3(lane_op, 0, idx, 1, plan.const_count + plan.inv_count + i, 1, 3, 1);
+		if (!ok)
+			return false;
+	}
+
+	/* Releases the loop-control temporary variables. */
+	lir_decrement_tmpvar(remaining_tmpvar);
+	lir_decrement_tmpvar(stop_tmpvar);
+	lir_decrement_tmpvar(start_tmpvar);
+
+	/* Succeeded: lowered the vectorized strip loop. */
+	return true;
+}
+
+/* Checks whether a packed loop body contains non-basic control flow. */
+static bool
+lir_ploop_has_control(
+	struct hir_block *loop)
+{
+	struct hir_block *b;
+
+	/* Walks the loop body blocks until stop or non-basic block. */
+	b = loop->val.for_.inner;
+	while (b != NULL) {
+		if (b->type != HIR_BLOCK_BASIC)
+			return true;
+		if (b->stop)
+			break;
+
+		b = b->succ;
+	}
+
+	/* Reports a straight-line basic-block body. */
+	return false;
+}
+
+#endif /* NOCT_USE_OPTIMIZER */

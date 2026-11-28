@@ -67,15 +67,15 @@
 #define SIMD_REJECT(why) do { simd_reject_reason = (why); return false; } while (0)
 #define SIMD_REJECT_I(why) do { simd_reject_reason = (why); return -1; } while (0)
 
-#define SIMD_APPEND(stmt_expr)						\
+#define SIMD_APPEND(stmt_expr)					\
 	do {							\
 		struct hir_stmt *ns_;				\
 								\
-		ns_ = (stmt_expr);					\
-		if (ns_ == NULL)					\
-			return false;					\
-		tail->next = ns_;					\
-		tail = ns_;						\
+		ns_ = (stmt_expr);				\
+		if (ns_ == NULL)				\
+			return false;				\
+		tail->next = ns_;				\
+		tail = ns_;					\
 	} while (0)
 
 /* Index shapes (mirrors the ABCE affine shapes). */
