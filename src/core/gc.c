@@ -4039,6 +4039,16 @@ rt_gc_check_remember_set(
 		if (obj->rem_prev != prev)
 			rt_gc_check_fail(check, "remember set has a wrong backward link", obj, "rem_prev", count, obj->rem_prev);
 
+		/*
+		 * Checks that the young collection dropped the entries that
+		 * it does not need.  They would leave every value right, and
+		 * only cost a scan at each collection.
+		 */
+		if (check->when == GC_CHECK_AFTER_YOUNG &&
+		    !rt_gc_is_superseded(obj) &&
+		    !rt_gc_has_young_reference(obj))
+			rt_gc_check_fail(check, "remember set keeps an object without a young reference", obj, "rem_next", count, obj->rem_next);
+
 		count++;
 		if (count > check->remembered_count)
 			break;
@@ -4063,6 +4073,10 @@ rt_gc_check_young_objects(
 	 * Checks the marked objects only.  A young object that the last
 	 * collection did not reach stays in its list until the next young
 	 * collection, and may point at a tenure object that was freed.
+	 *
+	 * An object that another thread allocated between an old collection
+	 * and a compaction has no mark, either, so it is not checked after
+	 * the compaction.
 	 */
 	for (obj = list; obj != NULL; obj = obj->next) {
 		if (obj->is_marked)

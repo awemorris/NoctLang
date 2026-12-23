@@ -2952,6 +2952,10 @@ retry:
  * expand the object between the two walks.  The walk from b still passes the
  * generation that was the newest one of a.  There must be no safepoint in
  * between, or a collection moves the generations.
+ *
+ * This needs b not to refer to a generation newer than the end of the first
+ * walk.  It holds because a slot gets the address of a newer generation only
+ * from the GC, while all threads are stopped.
  */
 bool
 om_is_same_object(
