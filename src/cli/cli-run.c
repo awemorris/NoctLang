@@ -142,7 +142,7 @@ command_run(
 	const char *message;
 	int line;
 	int result;
-	int arg_count;
+	uint32_t arg_count;
 	bool ok;
 
 	vm = NULL;

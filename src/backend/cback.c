@@ -179,7 +179,7 @@ noct_cback_translate(
 	uint32_t i;
 	struct hir_block *hfunc;
 	struct lir_func *lfunc;
-	int require_count;
+	uint32_t require_count;
 	bool ok;
 
 	/* Propagate the optimization level to the compiler. */
