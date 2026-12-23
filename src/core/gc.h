@@ -66,6 +66,22 @@
 #endif
 
 /*
+ * Region Sizes Chosen by the Build
+ */
+#if defined(NOCT_GC_NURSERY_SIZE)
+#undef RT_GC_DEFAULT_NURSERY_SIZE
+#define RT_GC_DEFAULT_NURSERY_SIZE		(NOCT_GC_NURSERY_SIZE)
+#endif
+#if defined(NOCT_GC_GRADUATE_SIZE)
+#undef RT_GC_DEFAULT_GRADUATE_SIZE
+#define RT_GC_DEFAULT_GRADUATE_SIZE		(NOCT_GC_GRADUATE_SIZE)
+#endif
+#if defined(NOCT_GC_TENURE_SIZE)
+#undef RT_GC_DEFAULT_TENURE_SIZE
+#define RT_GC_DEFAULT_TENURE_SIZE		(NOCT_GC_TENURE_SIZE)
+#endif
+
+/*
  * Large Object Promotion Threshold: A new object that has a size
  * beyond this value will be allocated directly in the tenure region.
  */

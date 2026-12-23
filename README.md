@@ -266,6 +266,19 @@ owned by the zedBSD tree. Configure fails when `ZEDBSD_SOURCE_DIR` is absent or
 does not identify a complete integration tree; it never falls back to host
 headers or host libc.
 
+### Choosing the Heap Size
+
+The default sizes of the three GC regions are fixed at build time.  Define
+`NOCT_GC_NURSERY_SIZE`, `NOCT_GC_GRADUATE_SIZE` or `NOCT_GC_TENURE_SIZE` in
+bytes to change them, for example:
+
+```sh
+cmake --preset static -DCMAKE_C_FLAGS=-DNOCT_GC_TENURE_SIZE=67108864
+```
+
+The `--gc-*-size` options of the command and the members of `NoctConfig` still
+override them at run time.
+
 ### Checking the Garbage Collector
 
 `-DNOCT_ENABLE_GC_CHECK=ON` builds a runtime that walks the whole heap at
