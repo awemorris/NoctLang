@@ -191,6 +191,13 @@ static uint32_t tmpvar_count;
 static uint32_t tmpvar_local_count;
 
 /*
+ * Slots which a function may use for its locals and compiler temporaries.
+ *
+ * A frame is one slot larger than the number of slots in use.
+ */
+#define LIR_SLOT_MAX		(LIR_TMPVAR_MAX - 1)
+
+/*
  * Per-slot runtime tag lattice state and proven fixed type.
  *
  * Populated during lir_build() and emitted as OP_TMPVAR_TYPE prefixes
@@ -241,6 +248,9 @@ static int loc_count;
 static char *lir_file_name;
 static int lir_error_line;
 static char lir_error_message[1024];
+
+/* Name of the function being lowered, valid only during lir_build(). */
+static const char *lir_func_name;
 
 /* Optimization level and line-info emission flag configured by the caller. */
 int lir_optimize_level = 0;
@@ -308,6 +318,7 @@ static bool lir_put_u32(uint32_t b);
 static bool lir_put_u64(uint64_t b);
 static void patch_block_address(uint32_t prefix);
 static void lir_fatal(const char *msg, ...);
+static void lir_too_many_slots(void);
 static void lir_out_of_memory(void);
 static void lir_free_func_body(struct lir_func *func);
 
@@ -430,8 +441,20 @@ lir_build(
 	typed_disabled = false;
 #endif
 
-	/* Initializes temporary-variable slot counts and type-lattice tables. */
+	/* Names the function in the diagnostics raised before its first block. */
+	lir_func_name = hir_func->val.func.name;
+	lir_error_line = hir_func->line;
+	if (hir_func->val.func.inner != NULL)
+		lir_error_line = hir_func->val.func.inner->line;
+
+	/* Rejects locals that do not fit before they index the slot tables. */
 	tmpvar_top = lir_count_local(hir_func);
+	if (tmpvar_top > LIR_SLOT_MAX) {
+		lir_too_many_slots();
+		return false;
+	}
+
+	/* Initializes temporary-variable slot counts and type-lattice tables. */
 	if (tmpvar_top == 0) {
 		/* Reserves slot 0 for the return value. */
 		tmpvar_top = 1;
@@ -4998,8 +5021,8 @@ static bool
 lir_increment_tmpvar(
 	int *tmpvar_index)
 {
-	if (tmpvar_top >= LIR_TMPVAR_MAX) {
-		lir_fatal(N_TR("Too many local variables."));
+	if (tmpvar_top >= LIR_SLOT_MAX) {
+		lir_too_many_slots();
 		return false;
 	}
 
@@ -5383,6 +5406,13 @@ lir_fatal(
 		  msg,
 		  ap);
 	va_end(ap);
+}
+
+/* Reports that the function being built needs more slots than a frame has. */
+static void
+lir_too_many_slots(void)
+{
+	lir_fatal("%s(): %s", lir_func_name, N_TR("Too many local variables."));
 }
 
 /* Stores the out-of-memory error message in the LIR error buffer. */
