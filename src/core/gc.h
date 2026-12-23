@@ -29,7 +29,10 @@
  *   The link from a superseded generation of a container to the newer
  *   one is such a reference, too.
  *   Maintained via a write barrier triggered on container updates.
- *   Ensures proper GC reachability across regions.
+ *   The young collection does not trace tenure objects.  It scans the
+ *   objects in the remember set as roots, so a missing entry loses the
+ *   young objects behind it.  Build with NOCT_ENABLE_GC_CHECK to check
+ *   the set at every collection.
  */
 
 #ifndef NOCT_GC_H

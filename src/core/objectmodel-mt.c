@@ -233,19 +233,19 @@
  * 
  *       - `newer` is null while the generation is current.
  *       - When the generation is superseded, the writer installs the successor
- *         generation into `newer` with a release store. This write happens
- *         exactly once per generation and only ever transitions
- *         null -> successor.
+ *         generation into `newer` with a release store. A mutator writes
+ *         the field once per generation, and only null -> successor.
+ *       - While all threads are stopped, the GC writes the new address of
+ *         the successor, or the address of a later one, into `newer`.
  *       - A reader resolves the current generation by loading `newer` with
  *         acquire ordering and following it when it is non-null.
  * 
- *     Because `newer` transitions only once, a reader never observes a
- *     partially constructed successor: it sees either null (and reads the
- *     current generation) or a fully published successor. If several
- *     expansions occur within a single safepoint interval, `newer` forms a
- *     short chain that a reader follows to its tail; the chain length is
- *     bounded by the number of expansions between two safepoints and collapses
- *     when GC reclaims the old generations at the safepoint.
+ *     Because a mutator publishes `newer` only once, a reader never observes
+ *     a partially constructed successor: it sees either null (and reads the
+ *     current generation) or a fully published successor. Several expansions
+ *     form a chain that a reader follows to its tail. An old generation in
+ *     the tenure region stays there until the old collection, because the
+ *     young collection does not look for the tenure slots that refer to it.
  * 
  *   This structural separation guarantees:
  * 
@@ -470,13 +470,14 @@
  *   It integrates seamlessly with a generational young copy GC.
  * 
  *   When a dictionary or array is expanded, its old structural generation is
- *   left completely intact for readers. Because its lifetime is guaranteed
- *   to be bounded by the very next safepoint boundary, the old storage naturally
- *   acts as an ephemeral young object.
+ *   left completely intact for readers. No reader holds it across the next
+ *   safepoint boundary, so the GC may drop it at any collection.
  * 
- *   Once the VM strikes a safepoint to execute a young collection, the
- *   scavenging phase can instantly reclaim the stale generation without any
- *   extra overhead or manual reference counting.
+ *   When the old storage is young, the scavenging phase of the next young
+ *   collection reclaims it without any extra overhead or manual reference
+ *   counting. When it is in the tenure region, the old collection reclaims
+ *   it. Until then the slots of other tenure objects may refer to it, and
+ *   its `newer` link is a reference that the remember set tracks.
  * 
  *   By unifying structural copy-publish with the GC architecture, Noct avoids
  *   the classic memory fragmentation and tracking overhead that plagues
@@ -570,7 +571,7 @@
  *   shared expansions, the runtime preserves a single, unified structural
  *   invariant.
  * 
- *   The old storage lifetime is bounded by the next safepoint. This keeps the
+ *   No reader holds the old storage across the next safepoint. This keeps the
  *   rule identical to shared expansion and avoids a separate reclamation
  *   protocol.
  * 
@@ -1311,13 +1312,15 @@ check_if_nested_gc(
  *
  *  Newer forwarding invariant:
  *
- *   - newer is written exactly once.
+ *   - A mutator writes newer exactly once, from null to the successor.
+ *   - The GC may rewrite newer to a later generation while all threads are
+ *     stopped.
  *   - newer is published with release ordering after the new storage has been
  *     fully initialized.
  *   - Readers follow newer with acquire ordering before starting a read.
  *   - Old storage remains valid until a safepoint boundary.
  *   - GC may reclaim old storage only after no pre-boundary reader can still
- *     hold it.
+ *     hold it. Old storage in the tenure region stays until the old GC.
  */
 
 /* Resolves the latest structural generation of an array. */
