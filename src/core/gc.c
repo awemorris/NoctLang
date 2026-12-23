@@ -85,6 +85,16 @@
 /* Checks whether a GC object resides in the nursery or graduate region. */
 #define IS_YOUNG_OBJ(o)		((o)->region < RT_GC_REGION_TENURE)
 
+/* Checks the heap in a build that enables the GC heap check. */
+#if defined(NOCT_USE_GC_CHECK)
+#define CHECK_HEAP(env, when)							\
+	do {									\
+		rt_gc_check_heap(env, when);					\
+	} while (0)
+#else
+#define CHECK_HEAP(env, when)	do {} while (0)
+#endif
+
 /*
  * Pending native finalizer entry deferred until after a young collection
  * finishes unwinding the nursery arena.
@@ -93,6 +103,42 @@ struct gc_finalize_entry {
 	void *native_pointer;
 	void (*native_finalizer)(void *native_pointer);
 };
+
+#if defined(NOCT_USE_GC_CHECK)
+
+/*
+ * Points of time at which the heap is checked.
+ */
+enum gc_check_when {
+	/* Before a young collection: finds a mistake of the mutator side. */
+	GC_CHECK_BEFORE_YOUNG,
+
+	/* After a young collection that reached its end. */
+	GC_CHECK_AFTER_YOUNG,
+
+	/* After an old collection that reached its end. */
+	GC_CHECK_AFTER_OLD,
+
+	/* After a compaction that reached its end. */
+	GC_CHECK_AFTER_COMPACT,
+};
+
+/*
+ * State of one heap check.
+ */
+struct gc_check {
+	struct rt_env *env;
+	enum gc_check_when when;
+
+	/* Open-addressing set of the objects in the tenure list. */
+	struct rt_gc_object **tenure_set;
+	size_t tenure_set_size;
+
+	/* Number of tenure objects whose remember flag is set. */
+	size_t remembered_count;
+};
+
+#endif /* defined(NOCT_USE_GC_CHECK) */
 
 /* Forward declarations. */
 static void env_gc_cleanup(struct rt_vm *vm);
@@ -138,6 +184,19 @@ static int rt_gc_tenure_bin(size_t size);
 static void rt_gc_tenure_rebuild_bins(struct rt_env *env);
 static void *rt_gc_tenure_alloc(struct rt_env *env, size_t size);
 static void rt_gc_tenure_free(struct rt_env *env, void *p);
+#if defined(NOCT_USE_GC_CHECK)
+static void rt_gc_check_heap(struct rt_env *env, enum gc_check_when when);
+static bool rt_gc_check_build_tenure_set(struct gc_check *check);
+static size_t rt_gc_check_tenure_slot(const struct gc_check *check, const struct rt_gc_object *obj);
+static bool rt_gc_check_is_in_arena(const struct arena_info *arena, const void *p);
+static void rt_gc_check_remember_set(struct gc_check *check);
+static void rt_gc_check_young_objects(struct gc_check *check, struct rt_gc_object *list);
+static void rt_gc_check_roots(struct gc_check *check);
+static void rt_gc_check_object(struct gc_check *check, struct rt_gc_object *obj);
+static void rt_gc_check_value(struct gc_check *check, struct rt_gc_object *owner, const char *place, size_t index, const struct rt_value *val);
+static void rt_gc_check_reference(struct gc_check *check, struct rt_gc_object *owner, const char *place, size_t index, const struct rt_gc_object *target);
+static void rt_gc_check_fail(const struct gc_check *check, const char *message, const struct rt_gc_object *owner, const char *place, size_t index, const struct rt_gc_object *target);
+#endif
 
 /*
  * Initializes the garbage collector and allocates its memory regions.
@@ -1654,6 +1713,8 @@ rt_gc_young_gc(
 		return false;
 	}
 
+	CHECK_HEAP(env, GC_CHECK_BEFORE_YOUNG);
+
 	/*
 	 * A young collection cannot be undone halfway, so it starts only
 	 * when every survivor is known to have a destination. When the
@@ -1675,6 +1736,10 @@ rt_gc_young_gc(
 		else
 			env->vm->gc.young_gc_deferred = true;
 	}
+
+	/* Checks the heap unless the collection was given up. */
+	if (done)
+		CHECK_HEAP(env, GC_CHECK_AFTER_YOUNG);
 
 	om_leave_gc(env);
 
@@ -2892,11 +2957,16 @@ static void
 rt_gc_old_gc(
 	struct rt_env *env)
 {
+	bool completed;
+
 	/* Returns immediately if another thread already ran this collection. */
 	if (!om_enter_gc(env, RT_GC_LEVEL_1))
 		return;
 
-	(void)rt_gc_old_gc_body(env);
+	/* Collects, and checks the heap unless the collection was given up. */
+	completed = rt_gc_old_gc_body(env);
+	if (completed)
+		CHECK_HEAP(env, GC_CHECK_AFTER_OLD);
 
 	om_leave_gc(env);
 }
@@ -3473,6 +3543,10 @@ rt_gc_compact_gc(
 	 */
 	rt_gc_tenure_rebuild_bins(env);
 
+	/* Checks the addresses that the compaction rewrote. */
+	if (ret)
+		CHECK_HEAP(env, GC_CHECK_AFTER_COMPACT);
+
 	om_leave_gc(env);
 
 	/* Reports whether compaction failed. */
@@ -3674,3 +3748,355 @@ rt_gc_tenure_free(
 	*(char **)p = env->vm->gc.tenure_bins[b];
 	env->vm->gc.tenure_bins[b] = (char *)header;
 }
+
+#if defined(NOCT_USE_GC_CHECK)
+
+/*
+ * Checks the references of the whole heap, and aborts on a mistake.
+ *
+ * The young collection finds the young objects that the tenure space holds
+ * only by the remember set.  A tenure object that is missing there loses its
+ * young objects, and that shows up much later, if at all.  This walks every
+ * tenure object instead, and reports the missing entry at the collection
+ * where it appears.  All threads must be stopped.
+ */
+static void
+rt_gc_check_heap(
+	struct rt_env *env,
+	enum gc_check_when when)
+{
+	struct gc_check check;
+	struct rt_gc_object *obj;
+	bool ok;
+
+	/* Collects the addresses of the live tenure blocks. */
+	memset(&check, 0, sizeof(check));
+	check.env = env;
+	check.when = when;
+	ok = rt_gc_check_build_tenure_set(&check);
+	if (!ok) {
+		fprintf(stderr, "noct: GC heap check skipped: out of memory.\n");
+		return;
+	}
+
+	/* Checks the remember set before its flags are relied on. */
+	rt_gc_check_remember_set(&check);
+
+	/* Checks the references that tenure objects hold. */
+	for (obj = env->vm->gc.tenure_list; obj != NULL; obj = obj->next)
+		rt_gc_check_object(&check, obj);
+
+	/* Checks the slots that a collection has rewritten. */
+	if (when != GC_CHECK_BEFORE_YOUNG) {
+		rt_gc_check_young_objects(&check, env->vm->gc.nursery_list);
+		rt_gc_check_young_objects(&check, env->vm->gc.graduate_list);
+		rt_gc_check_roots(&check);
+	}
+
+	free(check.tenure_set);
+}
+
+/* Builds the set of the objects in the tenure list. */
+static bool
+rt_gc_check_build_tenure_set(
+	struct gc_check *check)
+{
+	struct rt_gc_object *list;
+	struct rt_gc_object *obj;
+	size_t count;
+	size_t size;
+
+	/* Counts the tenure objects. */
+	list = check->env->vm->gc.tenure_list;
+	count = 0;
+	for (obj = list; obj != NULL; obj = obj->next)
+		count++;
+
+	/* Chooses a power of two that keeps half of the set empty. */
+	size = 1024;
+	while (size < count * 2)
+		size *= 2;
+
+	/*
+	 * Allocates the set by the C library, so that a check does not count
+	 * as an allocation of the runtime.
+	 */
+	check->tenure_set = calloc(size, sizeof(*check->tenure_set));
+	if (check->tenure_set == NULL)
+		return false;
+
+	check->tenure_set_size = size;
+
+	/* Adds every tenure object. */
+	for (obj = list; obj != NULL; obj = obj->next) {
+		check->tenure_set[rt_gc_check_tenure_slot(check, obj)] = obj;
+		if (obj->rem_flg)
+			check->remembered_count++;
+	}
+
+	/* Succeeded: the set holds every tenure object. */
+	return true;
+}
+
+/* Returns the slot that holds an address, or the empty slot for it. */
+static size_t
+rt_gc_check_tenure_slot(
+	const struct gc_check *check,
+	const struct rt_gc_object *obj)
+{
+	size_t slot;
+
+	/* Probes from the hashed slot; half of the slots are empty. */
+	slot = (((size_t)obj >> 4) * 2654435761U) & (check->tenure_set_size - 1);
+	while (check->tenure_set[slot] != NULL && check->tenure_set[slot] != obj)
+		slot = (slot + 1) & (check->tenure_set_size - 1);
+
+	/* Succeeded: returns the slot of the address. */
+	return slot;
+}
+
+/* Tells whether an address is inside an arena. */
+static bool
+rt_gc_check_is_in_arena(
+	const struct arena_info *arena,
+	const void *p)
+{
+	/* Compares the address with both ends of the arena. */
+	if ((const char *)p < arena->top)
+		return false;
+	if ((const char *)p >= arena->top + arena->size)
+		return false;
+
+	return true;
+}
+
+/* Checks that the remember set lists exactly the flagged tenure objects. */
+static void
+rt_gc_check_remember_set(
+	struct gc_check *check)
+{
+	struct rt_gc_object *obj;
+	struct rt_gc_object *prev;
+	size_t count;
+
+	/* Follows the list; the count stops a list that became a ring. */
+	prev = NULL;
+	count = 0;
+	for (obj = check->env->vm->gc.remember_set;
+	     obj != NULL;
+	     obj = obj->rem_next) {
+		if (check->tenure_set[rt_gc_check_tenure_slot(check, obj)] == NULL)
+			rt_gc_check_fail(check, "remember set lists an object outside tenure", prev, "rem_next", count, obj);
+		if (obj->region != RT_GC_REGION_TENURE)
+			rt_gc_check_fail(check, "remember set lists a young object", prev, "rem_next", count, obj);
+		if (!obj->rem_flg)
+			rt_gc_check_fail(check, "remember set lists an object without the flag", prev, "rem_next", count, obj);
+		if (obj->rem_prev != prev)
+			rt_gc_check_fail(check, "remember set has a wrong backward link", obj, "rem_prev", count, obj->rem_prev);
+
+		count++;
+		if (count > check->remembered_count)
+			break;
+
+		prev = obj;
+	}
+
+	/* Compares the length with the number of the flags. */
+	if (count != check->remembered_count)
+		rt_gc_check_fail(check, "remember set and the flags do not agree", NULL, "length", count, NULL);
+}
+
+/* Checks the references held by the live objects of a young list. */
+static void
+rt_gc_check_young_objects(
+	struct gc_check *check,
+	struct rt_gc_object *list)
+{
+	struct rt_gc_object *obj;
+
+	/*
+	 * Checks the marked objects only.  A young object that the last
+	 * collection did not reach stays in its list until the next young
+	 * collection, and may point at a tenure object that was freed.
+	 */
+	for (obj = list; obj != NULL; obj = obj->next) {
+		if (obj->is_marked)
+			rt_gc_check_object(check, obj);
+	}
+}
+
+/* Checks the references held by the roots. */
+static void
+rt_gc_check_roots(
+	struct gc_check *check)
+{
+	struct rt_vm *vm;
+	struct rt_env *e;
+	struct rt_frame *frame;
+	uint32_t i;
+	int sp;
+
+	vm = check->env->vm;
+
+	/* Checks the global variables. */
+	for (i = 0; i < (uint32_t)vm->global_alloc_size; i++) {
+		if (vm->global[i].name == NULL ||
+		    vm->global[i].is_removed)
+			continue;
+
+		rt_gc_check_value(check, NULL, "global", i, &vm->global[i].val);
+	}
+
+	/* Checks every frame of every thread. */
+	for (e = vm->env_list; e != NULL; e = e->next) {
+		for (sp = (int)e->cur_frame_index; sp >= 0; sp--) {
+			frame = &e->frame_alloc[sp];
+
+			/* Checks the temporary variables of the frame. */
+			for (i = 0; i < frame->tmpvar_size; i++)
+				rt_gc_check_value(check, NULL, "tmpvar", i, &frame->tmpvar[i]);
+
+			/* Checks the pinned C local variables of the frame. */
+			for (i = 0; i < frame->pinned_count; i++)
+				rt_gc_check_value(check, NULL, "pinned local", i, frame->pinned[i]);
+		}
+	}
+
+	/* Checks the pinned C global variables. */
+	for (i = 0; i < vm->pinned_count; i++)
+		rt_gc_check_value(check, NULL, "pinned global", i, vm->pinned[i]);
+}
+
+/* Checks the references held by an object. */
+static void
+rt_gc_check_object(
+	struct gc_check *check,
+	struct rt_gc_object *obj)
+{
+	struct rt_array *arr;
+	struct rt_dict *dict;
+	size_t i;
+
+	/*
+	 * Checks only the link of a superseded generation, because its slots
+	 * are stale and nothing reads them.
+	 */
+	if (obj->type == RT_GC_TYPE_ARRAY) {
+		arr = (struct rt_array *)obj;
+		if (arr->newer != NULL) {
+			rt_gc_check_reference(check, obj, "newer", 0, &arr->newer->head);
+			return;
+		}
+
+		/* Checks every element of the current generation. */
+		for (i = 0; i < arr->size; i++)
+			rt_gc_check_value(check, obj, "element", i, &arr->table[i]);
+	} else if (obj->type == RT_GC_TYPE_DICT) {
+		dict = (struct rt_dict *)obj;
+		if (dict->newer != NULL) {
+			rt_gc_check_reference(check, obj, "newer", 0, &dict->newer->head);
+			return;
+		}
+
+		/* Checks every used slot of the current generation. */
+		for (i = 0; i < dict->alloc_size; i++) {
+			if (dict->key[i].type != NOCT_VALUE_STRING)
+				continue;
+
+			rt_gc_check_value(check, obj, "key", i, &dict->key[i]);
+			rt_gc_check_value(check, obj, "value", i, &dict->value[i]);
+		}
+	}
+}
+
+/* Checks a value slot. */
+static void
+rt_gc_check_value(
+	struct gc_check *check,
+	struct rt_gc_object *owner,
+	const char *place,
+	size_t index,
+	const struct rt_value *val)
+{
+	/* Checks a slot that refers to a heap object. */
+	if (IS_REF_VAL(val))
+		rt_gc_check_reference(check, owner, place, index, val->val.obj);
+}
+
+/* Checks a reference.  The owner is NULL for a root. */
+static void
+rt_gc_check_reference(
+	struct gc_check *check,
+	struct rt_gc_object *owner,
+	const char *place,
+	size_t index,
+	const struct rt_gc_object *target)
+{
+	struct rt_gc_info *gc;
+	bool is_nursery;
+	bool is_graduate;
+	bool is_young;
+
+	gc = &check->env->vm->gc;
+
+	/* Skips a value whose type was set before its object was allocated. */
+	if (target == NULL)
+		return;
+
+	/*
+	 * Finds the region by the address.  The header is not read, because
+	 * a wrong address does not point at one.
+	 */
+	is_nursery = rt_gc_check_is_in_arena(&gc->nursery_arena, target);
+	is_graduate = rt_gc_check_is_in_arena(&gc->graduate_arena[gc->cur_grad_from], target);
+	is_young = is_nursery || is_graduate;
+
+	/* Checks that the block is in use. */
+	if (is_nursery && check->when == GC_CHECK_AFTER_YOUNG)
+		rt_gc_check_fail(check, "reference to the evacuated nursery", owner, place, index, target);
+	if (rt_gc_check_is_in_arena(&gc->graduate_arena[gc->cur_grad_to], target))
+		rt_gc_check_fail(check, "reference to the unused graduate space", owner, place, index, target);
+	if (!is_young && check->tenure_set[rt_gc_check_tenure_slot(check, target)] == NULL)
+		rt_gc_check_fail(check, "reference to a freed object", owner, place, index, target);
+
+	/* Checks that the young collection will find the reference. */
+	if (is_young &&
+	    owner != NULL &&
+	    owner->region == RT_GC_REGION_TENURE &&
+	    !owner->rem_flg)
+		rt_gc_check_fail(check, "tenure object is not in the remember set", owner, place, index, target);
+}
+
+/* Reports a mistake in the heap and aborts. */
+static void
+rt_gc_check_fail(
+	const struct gc_check *check,
+	const char *message,
+	const struct rt_gc_object *owner,
+	const char *place,
+	size_t index,
+	const struct rt_gc_object *target)
+{
+	static const char *const when_name[] = {
+		"before a young GC",
+		"after a young GC",
+		"after an old GC",
+		"after a compaction",
+	};
+
+	/* Names the slot by its owner, its place and its number. */
+	fprintf(stderr,
+		"noct: GC heap check failed %s: %s: owner %p (type %d) %s[%lu] -> %p\n",
+		when_name[check->when],
+		message,
+		(const void *)owner,
+		owner != NULL ? owner->type : -1,
+		place,
+		(unsigned long)index,
+		(const void *)target);
+	fflush(stderr);
+
+	abort();
+}
+
+#endif /* defined(NOCT_USE_GC_CHECK) */

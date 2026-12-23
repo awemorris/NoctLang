@@ -23,6 +23,7 @@ option(NOCT_ENABLE_JIT            "Enable JIT compilation"                OFF)
 option(NOCT_ENABLE_OPTIMIZER      "Enable optimizer"                      OFF)
 option(NOCT_ENABLE_MULTITHREAD    "Enable multithread support"            OFF)
 option(NOCT_ENABLE_ACCEL          "Enable accelerator support"            OFF)
+option(NOCT_ENABLE_GC_CHECK       "Check the heap at every GC"            OFF)
 
 # Program config options.
 option(NOCT_ENABLE_CLI            "Enable CLI"                            OFF)
@@ -494,6 +495,11 @@ endif()
 # Optimizer.
 if(NOCT_ENABLE_OPTIMIZER)
   list(APPEND NOCT_PRIVATE_CPPFLAGS NOCT_USE_OPTIMIZER)
+endif()
+
+# Heap check of the garbage collector.
+if(NOCT_ENABLE_GC_CHECK)
+  list(APPEND NOCT_PRIVATE_CPPFLAGS NOCT_USE_GC_CHECK)
 endif()
 
 # Keep accelerator attachment fields private to accelerator-aware targets.

@@ -266,6 +266,15 @@ owned by the zedBSD tree. Configure fails when `ZEDBSD_SOURCE_DIR` is absent or
 does not identify a complete integration tree; it never falls back to host
 headers or host libc.
 
+### Checking the Garbage Collector
+
+`-DNOCT_ENABLE_GC_CHECK=ON` builds a runtime that walks the whole heap at
+every collection and compares each reference with the remember set.  It prints
+the first mistake to stderr and aborts.  The option is off by default, and a
+build without it contains no trace of the check.  Each check costs time in
+proportion to the tenure space, so run such a build with a small one, as in
+`--gc-tenure-size=16777216`.
+
 ### Run
 
 To run a script:
