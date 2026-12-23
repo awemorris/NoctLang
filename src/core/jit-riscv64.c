@@ -605,7 +605,8 @@ jit_put_bne(
  * A constant is always built by instructions. One kept in the code would
  * have to be loaded as data, and code is only aligned to 4 bytes: an 8-byte
  * load off its boundary may trap to the firmware. The length varies from
- * 1 to 8 instructions, so no branch may assume the size of an LI.
+ * 1 to 8 instructions, so no branch may assume the size of an LI. It may be
+ * relative to the place it was emitted at, so code must not be moved later.
  */
 #define LI_64(rd, imm)  if (!jit_put_li64(ctx, rd, imm)) return false
 #define LI_32(rd, imm)  LI_64(rd, (uint64_t)(int64_t)(int32_t)(imm))
@@ -636,7 +637,8 @@ jit_put_li64(
 	if (rel + 0x80000800 <= 0xffffffff) {
 		if (!jit_put_word(ctx, (IMM32(rel + 0x800) & 0xfffff000) | (rd << 7) | 0x17))
 			return false;
-		ADDI(rd, rd, IMM12(rel));
+		if (IMM12(rel) != 0)
+			ADDI(rd, rd, IMM12(rel));
 		return true;
 	}
 
