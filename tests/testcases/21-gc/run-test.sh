@@ -31,6 +31,13 @@ if [ -f "$build_dir/CMakeCache.txt" ]; then
     done
 fi
 
+# The finalizer case opens files.
+files=1
+if [ -f "$build_dir/CMakeCache.txt" ] &&
+   ! grep -q '^NOCT_ENABLE_API_FILE:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
+    files=0
+fi
+
 # A small heap moves the objects through all of the spaces early, fills the
 # graduate space, and sends middle-sized containers straight to tenure.
 small_heap='--gc-nursery-size=65536 --gc-graduate-size=8192'
@@ -73,6 +80,10 @@ run_cases()
     shift 2
     echo "($label)"
     for tc in *.noct; do
+        # The finalizer case needs a limit of open files; see below.
+        if [ "$tc" = 07-finalizer.noct ]; then
+            continue
+        fi
         run_case "$run" "${tc%.noct}" "$tc" "$tc.out" "$@"
     done
     for seed in 1 2 3 4; do
@@ -114,5 +125,18 @@ if [ "$threads" -eq 1 ]; then
     run_case 1 06-threads "$work/06-threads.noct" 06-threads.noct.out -j0
     run_case 2 06-threads "$work/06-threads.noct" 06-threads.noct.out -j
     run_case 3 06-threads "$work/06-threads.noct" 06-threads.noct.out -j -O2
+fi
+
+# A handle that is not finalized keeps its file open.  The limit holds only
+# for this subshell.
+if [ "$files" -eq 1 ]; then
+    echo '(Finalizers: interpreter, JIT, JIT + -O2)'
+    (
+        set -e
+        ulimit -n 40
+        run_case 1 07-finalizer 07-finalizer.noct 07-finalizer.noct.out -j0
+        run_case 2 07-finalizer 07-finalizer.noct 07-finalizer.noct.out -j
+        run_case 3 07-finalizer 07-finalizer.noct 07-finalizer.noct.out -j -O2
+    )
 fi
 echo 'All GC tests passed.'

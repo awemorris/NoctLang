@@ -177,6 +177,8 @@ static bool rt_gc_young_gc(struct rt_env *env);
 static bool rt_gc_young_gc_make_room(struct rt_env *env, bool is_marked);
 static bool rt_gc_young_gc_fits(struct rt_env *env, bool is_marked);
 static bool rt_gc_young_gc_body(struct rt_env *env);
+static uint32_t rt_gc_clear_young_marks(struct rt_gc_object *list);
+static uint32_t rt_gc_detach_finalizers(struct rt_gc_object *list, struct gc_finalize_entry *table);
 static size_t rt_gc_superseded_work_max(struct rt_env *env);
 static void rt_gc_remember(struct rt_env *env, struct rt_gc_object *obj);
 static bool rt_gc_is_superseded(const struct rt_gc_object *obj);
@@ -1952,8 +1954,6 @@ rt_gc_young_gc_body(
 	struct rt_frame *frame;
 	struct gc_finalize_entry *finalize_table;
 	struct rt_env *e;
-	struct rt_dict *dict;
-	struct rt_packed *packed;
 	uint32_t i;
 	int sp;
 	uint32_t finalize_size;
@@ -1985,29 +1985,9 @@ rt_gc_young_gc_body(
 	 * clears them before it uses them.
 	 */
 
-	/* Clears marks on nursery objects and counts potential finalizers. */
-	obj = env->vm->gc.nursery_list;
-	while (obj != NULL) {
-		obj->is_marked = false;
-		obj->forward = NULL;
-		if (obj->type == RT_GC_TYPE_DICT) {
-			if (((struct rt_dict *)obj)->native_finalizer != NULL)
-				finalize_size++;
-		} else if (obj->type == RT_GC_TYPE_PACKED) {
-			if (((struct rt_packed *)obj)->native_finalizer != NULL)
-				finalize_size++;
-		}
-
-		obj = obj->next;
-	}
-
-	/* Clears marks on graduate (from-space) objects. */
-	obj = env->vm->gc.graduate_list;
-	while (obj != NULL) {
-		obj->is_marked = false;
-		obj->forward = NULL;
-		obj = obj->next;
-	}
+	/* Clears marks on nursery and graduate (from-space) objects. */
+	finalize_size += rt_gc_clear_young_marks(env->vm->gc.nursery_list);
+	finalize_size += rt_gc_clear_young_marks(env->vm->gc.graduate_list);
 
 	/*
 	 * Allocates the finalizer table before copying starts, so that
@@ -2112,35 +2092,13 @@ rt_gc_young_gc_body(
 		obj = next;
 	}
 
-	/* Collects finalizers for unreachable nursery objects before unwinding. */
+	/* Collects finalizers for unreachable young objects before unwinding. */
 	if (finalize_size > 0) {
-		/* Scans nursery objects for unmarked entries with native finalizers. */
-		obj = env->vm->gc.nursery_list;
-		while (obj != NULL) {
-			if (!obj->is_marked &&
-			    obj->type == RT_GC_TYPE_DICT &&
-			    ((struct rt_dict *)obj)->native_finalizer != NULL) {
-				dict = (struct rt_dict *)obj;
-				finalize_table[finalize_count].native_pointer = dict->native_pointer;
-				finalize_table[finalize_count].native_finalizer = dict->native_finalizer;
-				dict->native_pointer = NULL;
-				dict->native_finalizer = NULL;
-				finalize_count++;
-			} else if (!obj->is_marked &&
-				   obj->type == RT_GC_TYPE_PACKED &&
-				   ((struct rt_packed *)obj)->native_finalizer != NULL) {
-				packed = (struct rt_packed *)obj;
-				finalize_table[finalize_count].native_pointer = packed->native_pointer;
-				finalize_table[finalize_count].native_finalizer = packed->native_finalizer;
-				packed->native_pointer = NULL;
-				packed->native_finalizer = NULL;
-				packed->packed_buffer = NULL;
-				packed->elem_size = 0;
-				finalize_count++;
-			}
-
-			obj = obj->next;
-		}
+		/* An object may die in either of the two spaces that are unwound. */
+		finalize_count += rt_gc_detach_finalizers(env->vm->gc.nursery_list,
+							  finalize_table);
+		finalize_count += rt_gc_detach_finalizers(env->vm->gc.graduate_list,
+							  finalize_table + finalize_count);
 	}
 
 	/* Reclaims the nursery and the old graduate semi-space. */
@@ -2168,6 +2126,84 @@ rt_gc_young_gc_body(
 
 	/* Succeeded: the nursery is empty and the semi-spaces are flipped. */
 	return true;
+}
+
+/*
+ * Clears the marks of a young list.  Returns the number of the objects that
+ * have a native finalizer.
+ */
+static uint32_t
+rt_gc_clear_young_marks(
+	struct rt_gc_object *list)
+{
+	struct rt_gc_object *obj;
+	uint32_t count;
+
+	/* Clears every object, and counts the possible finalizers. */
+	count = 0;
+	for (obj = list; obj != NULL; obj = obj->next) {
+		obj->is_marked = false;
+		obj->forward = NULL;
+		if (obj->type == RT_GC_TYPE_DICT) {
+			if (((struct rt_dict *)obj)->native_finalizer != NULL)
+				count++;
+		} else if (obj->type == RT_GC_TYPE_PACKED) {
+			if (((struct rt_packed *)obj)->native_finalizer != NULL)
+				count++;
+		}
+	}
+
+	/* Succeeded: returns the number of finalizers. */
+	return count;
+}
+
+/*
+ * Moves the native handles of the unmarked objects of a young list to a table.
+ * Returns the number of the entries written.
+ */
+static uint32_t
+rt_gc_detach_finalizers(
+	struct rt_gc_object *list,
+	struct gc_finalize_entry *table)
+{
+	struct rt_gc_object *obj;
+	struct rt_dict *dict;
+	struct rt_packed *packed;
+	uint32_t count;
+
+	/* Looks for dead objects that own a native handle. */
+	count = 0;
+	for (obj = list; obj != NULL; obj = obj->next) {
+		if (obj->is_marked)
+			continue;
+
+		if (obj->type == RT_GC_TYPE_DICT) {
+			dict = (struct rt_dict *)obj;
+			if (dict->native_finalizer == NULL)
+				continue;
+
+			table[count].native_pointer = dict->native_pointer;
+			table[count].native_finalizer = dict->native_finalizer;
+			dict->native_pointer = NULL;
+			dict->native_finalizer = NULL;
+			count++;
+		} else if (obj->type == RT_GC_TYPE_PACKED) {
+			packed = (struct rt_packed *)obj;
+			if (packed->native_finalizer == NULL)
+				continue;
+
+			table[count].native_pointer = packed->native_pointer;
+			table[count].native_finalizer = packed->native_finalizer;
+			packed->native_pointer = NULL;
+			packed->native_finalizer = NULL;
+			packed->packed_buffer = NULL;
+			packed->elem_size = 0;
+			count++;
+		}
+	}
+
+	/* Succeeded: returns the number of the entries. */
+	return count;
 }
 
 /*
