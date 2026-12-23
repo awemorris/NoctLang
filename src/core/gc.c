@@ -163,6 +163,12 @@ rt_gc_init(
 	vm->gc.cur_grad_from = 0;
 	vm->gc.cur_grad_to = 1;
 
+	/*
+	 * Blocks are made of whole words, and a walk over them reads one
+	 * word at a time. Drops a rest at the end that is less than a word.
+	 */
+	vm->config.gc_tenure_size &= ~(RT_GC_FREELIST_ALIGN - 1);
+
 	/* Allocates the tenure freelist region. */
 	vm->gc.tenure_freelist.top = noct_calloc(1, vm->config.gc_tenure_size);
 	if (vm->gc.tenure_freelist.top == NULL)
