@@ -18,7 +18,7 @@
  *  - an instruction that the model does not know
  *
  * With RISCV_MODEL_SELFTEST the file is a program that checks the constant
- * loader alone.  Without it the file replaces the JIT of the "noct" command.
+ * loader and the end of the code area alone.  Without it the file replaces the JIT of the "noct" command.
  */
 
 #include <noct/c89compat.h>
@@ -374,6 +374,9 @@ jit_build(struct rt_env *env, struct rt_func *func)
 
 #else /* !defined(RISCV_MODEL_SELFTEST) */
 
+#define CALL_ARGS	8
+#define CALL_ROOM	64
+
 static uint32_t code_area[64];
 static int longest;
 static unsigned long checked;
@@ -416,6 +419,55 @@ check_li(xreg value, uint32_t slot, uint32_t rd)
 	checked++;
 }
 
+/*
+ * Emit a call with arguments into every amount of room, and make sure that
+ * nothing is written behind the end.
+ */
+static void
+check_call_room(bool (*visit)(struct rt_jit_context *), const char *what)
+{
+	uint8_t bytecode[5 + 2 + 2 * CALL_ARGS];
+	struct rt_func func;
+	struct rt_env *env;
+	struct rt_jit_context ctx;
+	uint32_t room;
+	uint32_t i;
+	bool fits;
+	bool ok;
+
+	env = calloc(1, sizeof(*env));
+	if (env == NULL)
+		model_fail("out of memory", 0, 0, 0);
+	memset(&func, 0, sizeof(func));
+	memset(bytecode, 0, sizeof(bytecode));
+	func.bytecode = bytecode;
+	func.bytecode_size = sizeof(bytecode);
+	func.tmpvar_size = 1;
+	bytecode[visit == jit_visit_call_op ? 4 : 6] = CALL_ARGS;
+
+	fits = false;
+	for (room = 0; room < CALL_ROOM; room++) {
+		for (i = 0; i < 64; i++)
+			code_area[i] = 0xa5a5a5a5;
+		memset(&ctx, 0, sizeof(ctx));
+		ctx.env = env;
+		ctx.func = &func;
+		ctx.code = code_area;
+		ctx.code_end = &code_area[room];
+		ok = visit(&ctx);
+		for (i = room; i < 64; i++) {
+			if (code_area[i] != 0xa5a5a5a5)
+				model_fail(what, (uintptr_t)&code_area[i], code_area[i], room);
+		}
+		if (ok == ctx.code_overflow || (fits && !ok))
+			model_fail("overflow not reported", 0, 0, room);
+		fits = ok;
+	}
+	if (!fits)
+		model_fail("never fits", 0, 0, 0);
+	free(env);
+}
+
 int
 main(void)
 {
@@ -433,6 +485,9 @@ main(void)
 	model_code[0].top = (uintptr_t)code_area;
 	model_code[0].end = (uintptr_t)&code_area[64];
 	model_code_count = 1;
+
+	check_call_room(jit_visit_call_op, "a call written behind the end");
+	check_call_room(jit_visit_thiscall_op, "a method call written behind the end");
 
 	for (slot = 0; slot < 2; slot++) {
 		/* Around every power of two, and around 2 GiB from the code. */
