@@ -3308,9 +3308,12 @@ rt_gc_tenure_rebuild_bins(
 	for (i = 0; i < RT_GC_TENURE_BIN_COUNT; i++)
 		gc->tenure_bins[i] = NULL;
 
-	/* Walks the tenure block headers up to the zero terminator. */
+	/*
+	 * Walks the tenure block headers up to the zero terminator, or to
+	 * the end of the region when the last block fills it exactly.
+	 */
 	cur = gc->tenure_freelist.top;
-	while (*(size_t *)cur) {
+	while (cur < gc->tenure_freelist.end && *(size_t *)cur != 0) {
 		blk_size = *(size_t *)cur;
 		is_used = (blk_size & RT_GC_FREELIST_USED_BIT) != 0;
 
@@ -3322,7 +3325,7 @@ rt_gc_tenure_rebuild_bins(
 		}
 
 		cur += sizeof(size_t) + blk_size;
-		assert(cur < gc->tenure_freelist.end);
+		assert(cur <= gc->tenure_freelist.end);
 	}
 
 	gc->tenure_frontier = cur;
