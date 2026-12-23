@@ -118,13 +118,20 @@ if [ "$status" -ne 0 ]; then
     exit 1
 fi
 
-# The case with four threads fills the processors, so its runs take turns.
+# The cases with four threads fill the processors, so their runs take turns.
+run_threads()
+{
+    name=$1
+    steps=$2
+    sed "s/STEPS/$steps/" "$name.noct.in" > "$work/$name.noct"
+    run_case 1 "$name" "$work/$name.noct" "$name.noct.out" -j0
+    run_case 2 "$name" "$work/$name.noct" "$name.noct.out" -j
+    run_case 3 "$name" "$work/$name.noct" "$name.noct.out" -j -O2
+}
 if [ "$threads" -eq 1 ]; then
     echo '(Threads: interpreter, JIT, JIT + -O2)'
-    sed 's/STEPS/3000/' 06-threads.noct.in > "$work/06-threads.noct"
-    run_case 1 06-threads "$work/06-threads.noct" 06-threads.noct.out -j0
-    run_case 2 06-threads "$work/06-threads.noct" 06-threads.noct.out -j
-    run_case 3 06-threads "$work/06-threads.noct" 06-threads.noct.out -j -O2
+    run_threads 06-threads 3000
+    run_threads 10-threads-resize 20000
 fi
 
 # A handle that is not finalized keeps its file open.  The limit holds only

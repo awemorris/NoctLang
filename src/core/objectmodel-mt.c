@@ -1575,13 +1575,21 @@ retry:
  *     current storage that receives the newer publication.
  */
 
-/* Expands an array by copy-publishing a new structural generation. */
+/*
+ * Expands an array by copy-publishing a new structural generation.
+ *
+ * It does not wait for another thread.  When one is in the way, it succeeds
+ * with is_expanded set to false, and the caller starts over.  A resize also
+ * stores the new capacity as the size.
+ */
 static INLINE bool
 expand_array(
 	struct rt_env *env,
 	struct rt_value *arr_val,
 	struct rt_array *arr,
-	size_t size)
+	size_t size,
+	bool is_resize,
+	bool *is_expanded)
 {
 	struct rt_array *new_arr;
 	struct rt_array *newer;
@@ -1590,6 +1598,7 @@ expand_array(
 	bool locked;
 
 	locked = false;
+	*is_expanded = false;
 
 	/* Promotes foreign thread-local arrays before attempting expansion. */
 	if (!arr->shared && env != arr->creator) {
@@ -1638,6 +1647,10 @@ expand_array(
 		rt_gc_array_write_barrier(env, new_arr, i, &new_arr->table[i]);
 	}
 
+	/* Counts the empty elements, too, before others see the array. */
+	if (is_resize)
+		new_arr->size = size;
+
 	/* Preserves ownership state on the successor generation. */
 	new_arr->shared = arr->shared;
 	new_arr->creator = arr->creator;
@@ -1663,6 +1676,7 @@ expand_array(
 	}
 
 	/* Succeeded: caller must restart from the newest generation. */
+	*is_expanded = true;
 	return true;
 }
 
@@ -1887,6 +1901,7 @@ om_write_array(
 	struct rt_array *arr;
 	struct rt_array *newer;
 	size_t new_size;
+	bool is_expanded;
 	bool ok;
 
 retry:
@@ -1899,7 +1914,7 @@ retry:
 		while (index > new_size * 2)
 			new_size *= 2;
 
-		ok = expand_array(env, arr_val, arr, new_size);
+		ok = expand_array(env, arr_val, arr, new_size, false, &is_expanded);
 		if (!ok)
 			return false;
 
@@ -1962,17 +1977,20 @@ om_resize_array(
 	size_t req_size)
 {
 	struct rt_array *arr;
+	bool is_expanded;
 	bool ok;
 
-	/* Resolves the current array generation and copy-publishes the new size. */
-	arr = start_array_read(env, arr_val);
-	ok = expand_array(env, arr_val, arr, req_size);
-	if (!ok)
-		return false;
-
-	/* Updates the logical length on the newly published generation. */
-	arr = follow_array_pointer(env, arr_val);
-	arr->size = req_size;
+	/*
+	 * Copy-publishes a generation of the new size.  Starts over when
+	 * another thread got in the way, because the size of a generation
+	 * must not exceed its capacity.
+	 */
+	do {
+		arr = start_array_read(env, arr_val);
+		ok = expand_array(env, arr_val, arr, req_size, true, &is_expanded);
+		if (!ok)
+			return false;
+	} while (!is_expanded);
 
 	/* Succeeded: the array was resized. */
 	return true;
@@ -2025,8 +2043,7 @@ retry:
 	/*
 	 * Copies the elements in use.  The size is read once, because another
 	 * thread may append to a shared source meanwhile.  It is also limited
-	 * to the capacity of the copy, because a resize in another thread can
-	 * store a larger one.
+	 * to the capacity of the copy, so that no size can overrun it.
 	 */
 	copy_size = s->size;
 	if (copy_size > size)
