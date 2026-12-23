@@ -211,8 +211,10 @@ struct rt_gc_object {
 	bool rem_flg;
 
 	/*
-	 * Mark bit used in mark-and-sweep GC for the tenure
-	 * generation.
+	 * Mark bit.  Every collection clears those it uses before it starts:
+	 * the young collection only those of young objects, and the old
+	 * collection those of all objects.  Only the old collection reads the
+	 * mark of a tenure object.
 	 */
 	bool is_marked;
 

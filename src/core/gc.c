@@ -1909,6 +1909,10 @@ rt_gc_young_gc_body(
 
 	/*
 	 * Clear marks.
+	 *
+	 * The marks of tenure objects stay as they are.  The trace stops at
+	 * such an object without a look at its mark, and the old collection
+	 * clears them before it uses them.
 	 */
 
 	/* Clears marks on nursery objects and counts potential finalizers. */
@@ -1929,14 +1933,6 @@ rt_gc_young_gc_body(
 
 	/* Clears marks on graduate (from-space) objects. */
 	obj = env->vm->gc.graduate_list;
-	while (obj != NULL) {
-		obj->is_marked = false;
-		obj->forward = NULL;
-		obj = obj->next;
-	}
-
-	/* Clears marks on tenure objects. */
-	obj = env->vm->gc.tenure_list;
 	while (obj != NULL) {
 		obj->is_marked = false;
 		obj->forward = NULL;
