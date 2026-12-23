@@ -1971,6 +1971,7 @@ om_copy_array(
 	struct rt_array *d;
 	struct rt_array *s;
 	size_t size;
+	size_t copy_size;
 	size_t i;
 
 	/* Samples the source capacity. */
@@ -2002,8 +2003,17 @@ retry:
 	if (s->alloc_size != size)
 		goto retry;
 
-	/* Copies the source elements. */
-	for (i = 0; i < size; i++) {
+	/*
+	 * Copies the elements in use.  The size is read once, because another
+	 * thread may append to a shared source meanwhile.  It is also limited
+	 * to the capacity of the copy, because a resize in another thread can
+	 * store a larger one.
+	 */
+	copy_size = s->size;
+	if (copy_size > size)
+		copy_size = size;
+
+	for (i = 0; i < copy_size; i++) {
 		d->table[i] = s->table[i];
 		d->size++;
 		rt_gc_array_write_barrier(env, d, i, &d->table[i]);

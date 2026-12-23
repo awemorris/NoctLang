@@ -75,7 +75,17 @@ run_cases()
     for tc in *.noct; do
         run_case "$run" "${tc%.noct}" "$tc" "$tc.out" "$@"
     done
+    for seed in 1 2 3 4; do
+        run_case "$run" "05-graph-$seed" "$work/05-graph-$seed.noct" \
+            "05-graph-$seed.out" "$@"
+    done
 }
+
+# Makes the random programs.
+for seed in 1 2 3 4; do
+    sed "s/SEED/$seed/;s/STEPS/6000/;s/BIG/300/g;s/GCF/40/" \
+        05-graph.noct.in > "$work/05-graph-$seed.noct"
+done
 
 echo 'NoctLang GC Tests'
 echo
