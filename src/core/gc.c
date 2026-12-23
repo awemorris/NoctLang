@@ -94,6 +94,17 @@
 	 (v)->val.obj != NULL &&						\
 	 IS_YOUNG_OBJ((v)->val.obj))
 
+/*
+ * Number of visits to superseded tenure objects that never triggers an old
+ * collection.  A checking build uses a small one, so that small tests get
+ * there.
+ */
+#if defined(NOCT_USE_GC_CHECK)
+#define SUPERSEDED_WORK_MIN	256
+#else
+#define SUPERSEDED_WORK_MIN	65536
+#endif
+
 /* Checks the heap in a build that enables the GC heap check. */
 #if defined(NOCT_USE_GC_CHECK)
 #define CHECK_HEAP(env, when)							\
@@ -145,6 +156,9 @@ struct gc_check {
 
 	/* Number of tenure objects whose remember flag is set. */
 	size_t remembered_count;
+
+	/* Number of superseded tenure objects. */
+	size_t superseded_count;
 };
 
 #endif /* defined(NOCT_USE_GC_CHECK) */
@@ -160,9 +174,12 @@ static struct rt_dict *rt_gc_alloc_dict_tenure(struct rt_env *env, size_t size);
 static struct rt_packed *rt_gc_alloc_packed_graduate(struct rt_env *env, int type, size_t size, size_t elem_size, void *preallocated, void *native_pointer, void (*native_finalizer)(void *native_pointer));
 static struct rt_packed *rt_gc_alloc_packed_tenure(struct rt_env *env, int type, size_t size, size_t elem_size, void *preallocated, void *native_pointer, void (*native_finalizer)(void *native_pointer));
 static bool rt_gc_young_gc(struct rt_env *env);
-static bool rt_gc_young_gc_fits(struct rt_env *env, bool measured);
+static bool rt_gc_young_gc_make_room(struct rt_env *env, bool is_marked);
+static bool rt_gc_young_gc_fits(struct rt_env *env, bool is_marked);
 static bool rt_gc_young_gc_body(struct rt_env *env);
+static size_t rt_gc_superseded_work_max(struct rt_env *env);
 static void rt_gc_remember(struct rt_env *env, struct rt_gc_object *obj);
+static bool rt_gc_is_superseded(const struct rt_gc_object *obj);
 static bool rt_gc_has_young_reference(struct rt_gc_object *obj);
 static void rt_gc_scan_container(struct rt_env *env, struct rt_gc_object *obj);
 static void rt_gc_rescan_copies(struct rt_env *env, struct rt_gc_object *tenure_end);
@@ -199,6 +216,7 @@ static void *rt_gc_tenure_alloc(struct rt_env *env, size_t size);
 static void rt_gc_tenure_free(struct rt_env *env, void *p);
 #if defined(NOCT_USE_GC_CHECK)
 static void rt_gc_check_heap(struct rt_env *env, enum gc_check_when when);
+static void rt_gc_check_superseded_work(const struct gc_check *check);
 static bool rt_gc_check_build_tenure_set(struct gc_check *check);
 static size_t rt_gc_check_tenure_slot(const struct gc_check *check, const struct rt_gc_object *obj);
 static bool rt_gc_check_is_in_arena(const struct arena_info *arena, const void *p);
@@ -207,6 +225,7 @@ static void rt_gc_check_young_objects(struct gc_check *check, struct rt_gc_objec
 static void rt_gc_check_roots(struct gc_check *check);
 static void rt_gc_check_object(struct gc_check *check, struct rt_gc_object *obj);
 static void rt_gc_check_value(struct gc_check *check, struct rt_gc_object *owner, const char *place, size_t index, const struct rt_value *val);
+static void rt_gc_check_superseded(struct gc_check *check, struct rt_gc_object *obj, const struct rt_gc_object *newer);
 static void rt_gc_check_reference(struct gc_check *check, struct rt_gc_object *owner, const char *place, size_t index, const struct rt_gc_object *target);
 static void rt_gc_check_fail(const struct gc_check *check, const char *message, const struct rt_gc_object *owner, const char *place, size_t index, const struct rt_gc_object *target);
 #endif
@@ -815,21 +834,20 @@ rt_gc_dict_write_barrier(
 }
 
 /*
- * Records a superseded container in the remember set when its new generation
- * is a young object.
+ * Records a superseded container in the remember set.
  */
 void
 rt_gc_newer_write_barrier(
 	struct rt_env *env,
-	struct rt_gc_object *older,
-	struct rt_gc_object *newer)
+	struct rt_gc_object *older)
 {
 	/*
 	 * A tenure slot may still refer to the older generation, so the link
-	 * is a reference like an element.
+	 * is a reference like an element.  It is recorded also when the new
+	 * generation is in tenure, because the young collection keeps the
+	 * chain short only for the objects in the remember set.
 	 */
-	if (older->region == RT_GC_REGION_TENURE &&
-	    IS_YOUNG_OBJ(newer)) {
+	if (older->region == RT_GC_REGION_TENURE) {
 		HEAP_LOCK(env);
 		rt_gc_remember(env, older);
 		HEAP_UNLOCK(env);
@@ -1713,14 +1731,16 @@ rt_gc_alloc_packed_tenure(
 /*
  * Executes a young GC across all synchronized threads.
  *
- * Returns true when the nursery was emptied, and false when the
- * collection was skipped because the survivors would not fit.
+ * Returns false when the collection was skipped.  The nursery is then as full
+ * as before.
  */
 static bool
 rt_gc_young_gc(
 	struct rt_env *env)
 {
-	bool done;
+	bool is_marked;
+	bool has_room;
+	bool completed;
 
 	/* Stops all threads, or returns when already inside a collection. */
 	if (!om_enter_gc(env, RT_GC_LEVEL_0))
@@ -1728,10 +1748,11 @@ rt_gc_young_gc(
 
 	/*
 	 * Refuses a nested collection here as well, because the
-	 * single-threaded object model only counts it.  Also stays skipped
-	 * until an old collection has had a chance to free tenure space.
+	 * single-threaded model only counts it.  Also returns when the last
+	 * attempt found no room, and no old collection has run since.
 	 */
-	if (env->vm->gc_in_progress_counter > 1 || env->vm->gc.young_gc_deferred) {
+	if (env->vm->gc_in_progress_counter > 1 ||
+	    env->vm->gc.young_gc_deferred) {
 		om_leave_gc(env);
 		return false;
 	}
@@ -1739,74 +1760,126 @@ rt_gc_young_gc(
 	CHECK_HEAP(env, GC_CHECK_BEFORE_YOUNG);
 
 	/*
-	 * A young collection cannot be undone halfway, so it starts only
-	 * when every survivor is known to have a destination. When the
-	 * cheap bound fails, collect and compact the tenure region here,
-	 * inside the same stop-the-world section, and measure the live
-	 * young objects exactly using the marks the old collection left.
+	 * Runs an old collection first when the superseded tenure objects
+	 * have cost the young collections as much as one.  All threads are
+	 * stopped here, and this collection has no state yet.
 	 */
-	done = false;
-	if (rt_gc_young_gc_fits(env, false)) {
-		done = rt_gc_young_gc_body(env);
-	} else if (rt_gc_old_gc_body(env)) {
-		/* A failed compaction leaves the heap and the marks intact. */
-		(void)rt_gc_compact_gc_body(env);
-		rt_gc_tenure_rebuild_bins(env);
-
-		/* Collects when the live objects fit, and defers otherwise. */
-		if (rt_gc_young_gc_fits(env, true))
-			done = rt_gc_young_gc_body(env);
-		else
-			env->vm->gc.young_gc_deferred = true;
+	is_marked = false;
+	if (env->vm->gc.superseded_work > rt_gc_superseded_work_max(env)) {
+		is_marked = rt_gc_old_gc_body(env);
+		if (is_marked)
+			CHECK_HEAP(env, GC_CHECK_AFTER_OLD);
 	}
 
-	/* Checks the heap unless the collection was given up. */
-	if (done)
+	/*
+	 * Starts only when every survivor has a destination, because a
+	 * collection cannot be undone halfway.  Tries the cheap test first.
+	 */
+	has_room = rt_gc_young_gc_fits(env, false);
+	if (!has_room)
+		has_room = rt_gc_young_gc_make_room(env, is_marked);
+
+	/* Collects, and checks the heap unless the collection was given up. */
+	completed = false;
+	if (has_room)
+		completed = rt_gc_young_gc_body(env);
+	if (completed)
 		CHECK_HEAP(env, GC_CHECK_AFTER_YOUNG);
 
 	om_leave_gc(env);
 
-	return done;
+	return completed;
 }
 
 /*
- * Checks whether every survivor of a young collection has room.
+ * Collects and compacts the tenure region for a young collection that may not
+ * fit.  All threads must be stopped.  is_marked tells that an old collection
+ * has completed since then.
  *
- * With measured == false, this is a cheap upper bound: every block in
- * the nursery and in the graduate from-space may survive. A copy is
- * never larger than its source (strings, dictionaries and packed
- * objects keep their size, arrays shrink to their element count), and
- * a tenure block (pointer-aligned payload plus a size word) is never
- * larger than an arena block (8-byte aligned payload plus HEADER_SIZE),
- * so the survivors fit when the used part of both arenas fits in the
- * tenure frontier. Reusing a free bin only consumes less frontier.
+ * Returns false when the young collection must not run.
+ */
+static bool
+rt_gc_young_gc_make_room(
+	struct rt_env *env,
+	bool is_marked)
+{
+	bool completed;
+	bool has_room;
+
+	/* Frees the dead tenure objects, and leaves marks on the live ones. */
+	if (!is_marked) {
+		completed = rt_gc_old_gc_body(env);
+		if (!completed)
+			return false;
+
+		CHECK_HEAP(env, GC_CHECK_AFTER_OLD);
+	}
+
+	/*
+	 * Moves the free space to the end of the region.  The marks stay, and
+	 * a compaction that is given up leaves the heap as it was.
+	 */
+	completed = rt_gc_compact_gc_body(env);
+	rt_gc_tenure_rebuild_bins(env);
+	if (completed)
+		CHECK_HEAP(env, GC_CHECK_AFTER_COMPACT);
+
+	/* Measures the live young objects by the marks. */
+	has_room = rt_gc_young_gc_fits(env, true);
+	if (has_room)
+		return true;
+
+	/*
+	 * Skips the young collections until an old one has run.  Meanwhile
+	 * the allocations take tenure space, and an old collection runs when
+	 * that is used up.
+	 */
+	env->vm->gc.young_gc_deferred = true;
+	return false;
+}
+
+/*
+ * Tells whether every survivor of a young collection has room.
  *
- * With measured == true, this sums the blocks of the young objects that
- * are marked, and must be called right after a completed old
- * collection, when is_marked means live. A promoted object tries the
- * tenure region first and falls back to the graduate to-space; any
- * other object tries the graduate to-space first and falls back to the
- * tenure region. An object X that fits in neither means the copies so
- * far use more than (G - |X|) + (H - |X|), where G is the to-space size
- * and H the tenure headroom. So when the total does not exceed that
- * amount for the largest X, no copy can fail.
+ * Without marks, this is a cheap upper bound: every block in the nursery and
+ * in the graduate from-space may survive.  A copy is never larger than its
+ * source, because an array shrinks to its elements and the other objects keep
+ * their size.  A tenure block is never larger than an arena block for the
+ * same object, either.  So the survivors fit when the used part of both
+ * arenas fits behind the last tenure block.  A block that a free bin supplies
+ * only saves space there.
+ *
+ * With marks, this adds up the blocks of the marked young objects.  It must
+ * follow a completed old collection while all threads are still stopped.  The
+ * marks then cover all that the young collection can reach:  it starts from
+ * the same roots and from the remember set, and the old collection removed the
+ * dead objects from that set.  This holds only as long as the old collection
+ * frees every superseded generation, whose link would be a root as well.
+ *
+ * A promoted object tries the tenure region first and then the graduate
+ * to-space, and any other object the other way round.  When an object X finds
+ * room in neither, the earlier copies use more than (G - X) + (H - X), where G
+ * is the size of the to-space and H the space behind the last tenure block.
+ * So no copy can fail when the total does not exceed that for the largest X.
+ *
+ * A change to the size of a copy has to be made here, too.
  */
 static bool
 rt_gc_young_gc_fits(
 	struct rt_env *env,
-	bool measured)
+	bool is_marked)
 {
 	struct rt_gc_info *gc;
 	struct rt_gc_object *obj;
 	struct arena_info *from;
 	struct rt_array *arr;
 	size_t headroom;
-	size_t need;
+	size_t used;
 	size_t total;
-	size_t maxblk;
-	size_t blk;
-	size_t n;
-	size_t avail;
+	size_t largest;
+	size_t size;
+	size_t count;
+	size_t room;
 	int pass;
 
 	gc = &env->vm->gc;
@@ -1815,19 +1888,16 @@ rt_gc_young_gc_fits(
 	headroom = (size_t)(gc->tenure_freelist.end - gc->tenure_frontier);
 
 	/* Bounds the survivors by the used part of the young arenas. */
-	if (!measured) {
+	if (!is_marked) {
 		from = &gc->graduate_arena[gc->cur_grad_from];
-		need = (size_t)(gc->nursery_arena.cur - gc->nursery_arena.top) +
+		used = (size_t)(gc->nursery_arena.cur - gc->nursery_arena.top) +
 		       (size_t)(from->cur - from->top);
-		return need <= headroom;
+		return used <= headroom;
 	}
 
-	/*
-	 * Sums the arena blocks the live young objects will be copied to.
-	 * This must follow the sizes that the copy functions choose.
-	 */
+	/* Adds up the arena blocks that the copies of the live objects need. */
 	total = 0;
-	maxblk = 0;
+	largest = 0;
 	for (pass = 0; pass < 2; pass++) {
 		obj = pass == 0 ? gc->nursery_list : gc->graduate_list;
 		for (; obj != NULL; obj = obj->next) {
@@ -1836,33 +1906,33 @@ rt_gc_young_gc_fits(
 				continue;
 
 			/* Finds the size of the copy; an array shrinks to its elements. */
-			blk = obj->size;
+			size = obj->size;
 			if (obj->type == RT_GC_TYPE_ARRAY) {
 				arr = (struct rt_array *)obj;
-				n = arr->size;
-				if (n == 0)
-					n = arr->alloc_size;
-				if (n < 2)
-					n = 2;
-				blk = sizeof(struct rt_array) + n * sizeof(struct rt_value);
+				count = arr->size;
+				if (count == 0)
+					count = arr->alloc_size;
+				if (count < 2)
+					count = 2;
+				size = sizeof(struct rt_array) + count * sizeof(struct rt_value);
 			}
-			blk = ((blk + ARENA_ALIGN - 1) & ~(ARENA_ALIGN - 1)) + HEADER_SIZE;
+			size = ((size + ARENA_ALIGN - 1) & ~(ARENA_ALIGN - 1)) + HEADER_SIZE;
 
-			/* Adds the block and keeps the largest one. */
-			total += blk;
-			if (blk > maxblk)
-				maxblk = blk;
+			/* Adds the block, and keeps the largest one. */
+			total += size;
+			if (size > largest)
+				largest = size;
 		}
 	}
 
-	/* Compares against the room left for the largest object. */
-	avail = 0;
-	if (env->vm->config.gc_graduate_size > maxblk + ARENA_ALIGN)
-		avail += env->vm->config.gc_graduate_size - maxblk - ARENA_ALIGN;
-	if (headroom > maxblk)
-		avail += headroom - maxblk;
+	/* Adds up what both regions offer to the largest object. */
+	room = 0;
+	if (env->vm->config.gc_graduate_size > largest + ARENA_ALIGN)
+		room += env->vm->config.gc_graduate_size - largest - ARENA_ALIGN;
+	if (headroom > largest)
+		room += headroom - largest;
 
-	return total <= avail;
+	return total <= room;
 }
 
 /*
@@ -2019,13 +2089,22 @@ rt_gc_young_gc_body(
 	for (obj = env->vm->gc.tenure_list; obj != tenure_end; obj = obj->next)
 		rt_gc_note_cross_refs(env, obj);
 
-	/* Prunes the entries that no longer hold a young reference. */
+	/*
+	 * Prunes the entries that no longer hold a young reference.  A
+	 * superseded object stays until the old collection frees it, so that
+	 * every young collection redirects its link to the newest generation.
+	 * Without that, a container that grows and is promoted again and again
+	 * leaves a chain that every read from an old slot has to follow.
+	 */
 	obj = env->vm->gc.remember_set;
 	while (obj != NULL) {
 		/* Saves the next link because UNLINK_FROM_LIST clears rem_next. */
 		next = obj->rem_next;
 
-		if (!rt_gc_has_young_reference(obj)) {
+		/* Counts the visits, which the old collection has to pay off. */
+		if (rt_gc_is_superseded(obj)) {
+			env->vm->gc.superseded_work++;
+		} else if (!rt_gc_has_young_reference(obj)) {
 			obj->rem_flg = false;
 			UNLINK_FROM_LIST(obj, env->vm->gc.remember_set, rem_prev, rem_next);
 		}
@@ -2092,6 +2171,25 @@ rt_gc_young_gc_body(
 }
 
 /*
+ * Returns the number of visits to superseded tenure objects that the young
+ * collections may make before an old collection.
+ *
+ * An old collection costs about one visit for every live tenure object.  With
+ * this limit, neither the visits nor the old collections cost more than a
+ * constant times the other.
+ */
+static size_t
+rt_gc_superseded_work_max(
+	struct rt_env *env)
+{
+	/* Keeps a small heap from collecting too often. */
+	if (env->vm->gc.tenure_live_count < SUPERSEDED_WORK_MIN)
+		return SUPERSEDED_WORK_MIN;
+
+	return env->vm->gc.tenure_live_count;
+}
+
+/*
  * Adds a tenure object to the remember set.  The caller holds the heap lock
  * or has stopped all threads.
  */
@@ -2110,7 +2208,28 @@ rt_gc_remember(
 	INSERT_TO_LIST(obj, env->vm->gc.remember_set, rem_prev, rem_next);
 }
 
-/* Tells whether a container refers to a young object. */
+/* Tells whether an object is an old generation of a container. */
+static bool
+rt_gc_is_superseded(
+	const struct rt_gc_object *obj)
+{
+	/* Only arrays and dictionaries have generations. */
+	if (obj->type == RT_GC_TYPE_ARRAY) {
+		if (((const struct rt_array *)obj)->newer != NULL)
+			return true;
+	} else if (obj->type == RT_GC_TYPE_DICT) {
+		if (((const struct rt_dict *)obj)->newer != NULL)
+			return true;
+	}
+
+	/* Reports that the object is current. */
+	return false;
+}
+
+/*
+ * Tells whether a container refers to a young object.  It must not be a
+ * superseded one, whose slots are stale.
+ */
 static bool
 rt_gc_has_young_reference(
 	struct rt_gc_object *obj)
@@ -2119,26 +2238,19 @@ rt_gc_has_young_reference(
 	struct rt_dict *dict;
 	size_t i;
 
-	/*
-	 * Looks only at the link of a superseded generation, because its
-	 * slots are stale.
-	 */
-	if (obj->type == RT_GC_TYPE_ARRAY) {
-		arr = (struct rt_array *)obj;
-		if (arr->newer != NULL)
-			return IS_YOUNG_OBJ(&arr->newer->head);
+	assert(!rt_gc_is_superseded(obj));
 
+	/* Looks at every slot of an array or a dictionary. */
+	if (obj->type == RT_GC_TYPE_ARRAY) {
 		/* Looks for a young element. */
+		arr = (struct rt_array *)obj;
 		for (i = 0; i < arr->size; i++) {
 			if (IS_YOUNG_REF_VAL(&arr->table[i]))
 				return true;
 		}
 	} else if (obj->type == RT_GC_TYPE_DICT) {
-		dict = (struct rt_dict *)obj;
-		if (dict->newer != NULL)
-			return IS_YOUNG_OBJ(&dict->newer->head);
-
 		/* Looks for a young key or value. */
+		dict = (struct rt_dict *)obj;
 		for (i = 0; i < dict->alloc_size; i++) {
 			if (dict->key[i].type != NOCT_VALUE_STRING)
 				continue;
@@ -2912,8 +3024,16 @@ rt_gc_old_gc_body(
 	struct rt_gc_object *next_obj;
 	struct rt_frame *frame;
 	struct rt_env *e;
+	size_t live_count;
 	uint32_t i;
 	int sp;
+
+	/*
+	 * Starts to count the visits to superseded objects again.  This holds
+	 * for a mark that is given up, too, or each of the next young
+	 * collections would try it again.
+	 */
+	env->vm->gc.superseded_work = 0;
 
 	/*
 	 * Clear marks.
@@ -2996,16 +3116,22 @@ rt_gc_old_gc_body(
 	 * Skipping a whole old-GC cycle merely delays reclamation.
 	 */
 
-	/* Frees all unmarked objects in the tenure list. */
+	/* Frees all unmarked objects in the tenure list, and counts the rest. */
+	live_count = 0;
 	obj = env->vm->gc.tenure_list;
 	while (obj != NULL) {
 		next_obj = obj->next;
 
-		if (!obj->is_marked)
+		if (!obj->is_marked) {
 			rt_gc_free_old_object(env, obj);
+		} else {
+			live_count++;
+		}
 
 		obj = next_obj;
 	}
+
+	env->vm->gc.tenure_live_count = live_count;
 
 	/* Tenure space may have been freed, so young collections may resume. */
 	env->vm->gc.young_gc_deferred = false;
@@ -3737,6 +3863,9 @@ rt_gc_check_heap(
 	for (obj = env->vm->gc.tenure_list; obj != NULL; obj = obj->next)
 		rt_gc_check_object(&check, obj);
 
+	/* Checks the counter that triggers the old collection. */
+	rt_gc_check_superseded_work(&check);
+
 	/* Checks the slots that a collection has rewritten. */
 	if (when != GC_CHECK_BEFORE_YOUNG) {
 		rt_gc_check_young_objects(&check, env->vm->gc.nursery_list);
@@ -3745,6 +3874,35 @@ rt_gc_check_heap(
 	}
 
 	free(check.tenure_set);
+}
+
+/*
+ * Checks the number of visits to superseded objects.
+ *
+ * A mistake there leaves every value right.  The program only becomes slow,
+ * by long chains or by an old collection at every young one.
+ */
+static void
+rt_gc_check_superseded_work(
+	const struct gc_check *check)
+{
+	const struct rt_gc_info *gc;
+	size_t work;
+
+	gc = &check->env->vm->gc;
+	work = gc->superseded_work;
+
+	/* Checks that the old collection started the count again. */
+	if (check->when == GC_CHECK_AFTER_OLD && work != 0)
+		rt_gc_check_fail(check, "visits are not cleared", NULL, "superseded_work", work, NULL);
+
+	/* Checks the count at the start of the young collection. */
+	if (check->when == GC_CHECK_AFTER_YOUNG) {
+		if (work < check->superseded_count)
+			rt_gc_check_fail(check, "visits are not counted", NULL, "superseded_work", work, NULL);
+		if (work - check->superseded_count > rt_gc_superseded_work_max(check->env))
+			rt_gc_check_fail(check, "old collection is overdue", NULL, "superseded_work", work, NULL);
+	}
 }
 
 /* Builds the set of the objects in the tenure list. */
@@ -3935,7 +4093,7 @@ rt_gc_check_object(
 	if (obj->type == RT_GC_TYPE_ARRAY) {
 		arr = (struct rt_array *)obj;
 		if (arr->newer != NULL) {
-			rt_gc_check_reference(check, obj, "newer", 0, &arr->newer->head);
+			rt_gc_check_superseded(check, obj, &arr->newer->head);
 			return;
 		}
 
@@ -3945,7 +4103,7 @@ rt_gc_check_object(
 	} else if (obj->type == RT_GC_TYPE_DICT) {
 		dict = (struct rt_dict *)obj;
 		if (dict->newer != NULL) {
-			rt_gc_check_reference(check, obj, "newer", 0, &dict->newer->head);
+			rt_gc_check_superseded(check, obj, &dict->newer->head);
 			return;
 		}
 
@@ -3958,6 +4116,33 @@ rt_gc_check_object(
 			rt_gc_check_value(check, obj, "value", i, &dict->value[i]);
 		}
 	}
+}
+
+/* Checks an old generation of a container. */
+static void
+rt_gc_check_superseded(
+	struct gc_check *check,
+	struct rt_gc_object *obj,
+	const struct rt_gc_object *newer)
+{
+	/* Checks the address first, because the header is read below. */
+	rt_gc_check_reference(check, obj, "newer", 0, newer);
+
+	/* Skips a young one, which the next young collection drops. */
+	if (obj->region != RT_GC_REGION_TENURE)
+		return;
+
+	check->superseded_count++;
+
+	/* Checks that the young collection keeps the link up to date. */
+	if (!obj->rem_flg)
+		rt_gc_check_fail(check, "superseded object is not in the remember set", obj, "newer", 0, newer);
+	if (check->when == GC_CHECK_AFTER_YOUNG && rt_gc_is_superseded(newer))
+		rt_gc_check_fail(check, "link stops before the newest generation", obj, "newer", 0, newer);
+
+	/* Checks that the old collection dropped all of them. */
+	if (check->when == GC_CHECK_AFTER_OLD)
+		rt_gc_check_fail(check, "superseded object outlived the old collection", obj, "newer", 0, newer);
 }
 
 /* Checks a value slot. */

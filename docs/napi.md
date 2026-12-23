@@ -131,6 +131,13 @@ A value may be initialized by the `NOCT_ZERO` macro.
 NoctValue v = NOCT_ZERO; // NOCT_VALUE_INT, 0
 ```
 
+Do not compare the object addresses of two values.  An array or a dictionary
+gets a new address when it grows, and an older reference to it may keep the
+previous one until a garbage collection.
+
+A value of an array or a dictionary under construction may already have its
+type while its object address is still `NULL`.
+
 ### NoctFunc *
 
 The type `NoctFunc` indicates a function in a virtual machine.
@@ -781,7 +788,9 @@ noct_unpin_local(
 This API triggers a fast garbage collection pass, typically during a
 periodic pause such as VSync.
 
-This performs a collection of the young generation only.
+This performs a collection of the young generation.  It may collect the old
+generation first, when the old region is nearly full or holds many outdated
+copies of resized arrays and dictionaries.
 
 ```
 void

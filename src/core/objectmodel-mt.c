@@ -246,6 +246,8 @@
  *     form a chain that a reader follows to its tail. An old generation in
  *     the tenure region stays there until the old collection, because the
  *     young collection does not look for the tenure slots that refer to it.
+ *     Until then, every young collection makes its `newer` refer to the
+ *     newest generation, so its chain has one step after a collection.
  * 
  *   This structural separation guarantees:
  * 
@@ -1648,11 +1650,11 @@ expand_array(
 	atomic_store_release_ptr((void **)&arr->newer, new_arr);
 
 	/*
-	 * Records the link from an old generation in tenure to a young one.
+	 * Records an old generation in tenure, whose link the GC updates.
 	 * There must be no safepoint between the publication and this call,
 	 * or a young collection misses the new generation.
 	 */
-	rt_gc_newer_write_barrier(env, &arr->head, &new_arr->head);
+	rt_gc_newer_write_barrier(env, &arr->head);
 
 	/* Releases the old generation lock before the new generation lock. */
 	if (locked) {
@@ -1762,11 +1764,11 @@ expand_dict(
 	dict->native_finalizer = NULL;
 
 	/*
-	 * Records the link from an old generation in tenure to a young one.
+	 * Records an old generation in tenure, whose link the GC updates.
 	 * There must be no safepoint between the publication and this call,
 	 * or a young collection misses the new generation.
 	 */
-	rt_gc_newer_write_barrier(env, &dict->head, &new_dict->head);
+	rt_gc_newer_write_barrier(env, &dict->head);
 
 	/* Releases the old generation lock before the new generation lock. */
 	if (locked) {
