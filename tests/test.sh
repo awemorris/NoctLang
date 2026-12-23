@@ -52,6 +52,7 @@ Toolchain/integration suites:
   jit-branch ...   Long-branch test; arguments are [emulator ...] noct.
   jit-riscv [dir]  RISC-V JIT in a model on the host, without RISC-V tools.
   jit-riscv-li [dir] RISC-V JIT constants on the target; see CC and RUNNER.
+  jit-room [dir]   Call arguments at the end of the code, every JIT backend.
   beui [dir]       Independent BeUI platform/core host tests.
   elisp            Emacs Lisp translation tests.
 
@@ -117,6 +118,7 @@ jit-bool)        run_script run-jit-bool-check.sh "$@" ;;
 jit-branch)      run_script run-jit-long-branch.sh "$@" ;;
 jit-riscv)       run_script run-riscv64-jit-model.sh "$@" ;;
 jit-riscv-li)    run_script run-riscv-li.sh "$@" ;;
+jit-room)        run_script run-jit-call-room.sh "$@" ;;
 beui)            run_script run-beui.sh "$@" ;;
 elisp)           run_script run-elisp.sh "$@" ;;
 multiarch)       run_script run-multiarch.sh "$@" ;;

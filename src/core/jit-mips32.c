@@ -1668,8 +1668,8 @@ jit_visit_call_op(
 
 		/* Read each call argument temporary index. */
 		for (i = 0; i < arg_count; i++) {
-			*(uint32_t *)ctx->code = (uint32_t)arg[i];
-			ctx->code = (uint32_t *)ctx->code + 1;
+			if (!jit_put_word(ctx, (uint32_t)arg[i]))
+				return false;
 		}
 	} else {
 		arg_addr = 0;
@@ -1761,8 +1761,8 @@ jit_visit_thiscall_op(
 
 		/* Read each call argument temporary index. */
 		for (i = 0; i < arg_count; i++) {
-			*(uint32_t *)ctx->code = (uint32_t)arg[i];
-			ctx->code = (uint32_t *)ctx->code + 1;
+			if (!jit_put_word(ctx, (uint32_t)arg[i]))
+				return false;
 		}
 	} else {
 		arg_addr = 0;

@@ -1686,8 +1686,7 @@ jit_visit_call_op(
 
 		/* Write each argument tmpvar index into the embedded table. */
 		for (i = 0; i < arg_count; i++) {
-			*(uint32_t *)ctx->code = (uint32_t)arg[i];
-			ctx->code = (uint32_t *)ctx->code + 1;
+			IW(jit_ppc_iw((uint32_t)arg[i]));
 		}
 	} else {
 		arg_addr = 0;
@@ -1777,8 +1776,7 @@ jit_visit_thiscall_op(
 
 		/* Write each argument tmpvar index into the embedded table. */
 		for (i = 0; i < arg_count; i++) {
-			*(uint32_t *)ctx->code = (uint32_t)arg[i];
-			ctx->code = (uint32_t *)ctx->code + 1;
+			IW(jit_ppc_iw((uint32_t)arg[i]));
 		}
 	} else {
 		arg_addr = 0;

@@ -4183,8 +4183,7 @@ jit_visit_call_op(
 
 		arg_addr = (uint64_t)(intptr_t)ctx->code;
 		for (i = 0; i < arg_count; i++) {
-			memcpy(ctx->code, &arg[i], sizeof(arg[i]));
-			ctx->code = (uint8_t *)ctx->code + 4;
+			ID((uint32_t)arg[i]);
 		}
 	} else {
 		arg_addr = 0;
@@ -4296,8 +4295,7 @@ jit_visit_thiscall_op(
 
 	arg_addr = (uint64_t)(intptr_t)ctx->code;
 	for (i = 0; i < arg_count; i++) {
-		memcpy(ctx->code, &arg[i], sizeof(arg[i]));
-		ctx->code = (uint8_t *)ctx->code + 4;
+		ID((uint32_t)arg[i]);
 	}
 
 	if (IS_MSABI) {
