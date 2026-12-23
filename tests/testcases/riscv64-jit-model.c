@@ -16,6 +16,8 @@
  *  - a load from the JIT code: constants must be built by instructions
  *  - a load or a store off its natural boundary
  *  - an instruction that the model does not know
+ *  - a return with a callee-saved register changed
+ * The registers that a call may change are destroyed after every helper.
  *
  * With RISCV_MODEL_SELFTEST the file is a program that checks the constant
  * loader and the end of the code area alone.  Without it the file replaces the JIT of the "noct" command.
@@ -74,10 +76,8 @@ struct model_code {
 
 typedef bool (*model_helper)(xreg, xreg, xreg, xreg, xreg, xreg, xreg, xreg);
 
-static struct model_func model_func[MODEL_FUNC_MAX];
 static struct model_code model_code[MODEL_CODE_MAX];
 static int model_code_count;
-static pthread_mutex_t model_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void
 model_fail(const char *what, uintptr_t pc, uint32_t word, xreg value)
@@ -116,13 +116,40 @@ model_sext(xreg v, int bits)
 	return (xreg)((sxreg)(v << (XLEN - bits)) >> (XLEN - bits));
 }
 
+/* Tell whether a call may change x[i]: ra, t0-t6 and a0-a7. */
+static bool
+model_is_caller_saved_x(int i)
+{
+	return i == 1 || (i >= 5 && i <= 7) || (i >= 10 && i <= 17) || i >= 28;
+}
+
+/* Tell whether a call may change f[i]: ft0-ft11 and fa0-fa7. */
+static bool
+model_is_caller_saved_f(int i)
+{
+	return i <= 7 || (i >= 10 && i <= 17) || i >= 28;
+}
+
+/* Destroy what a helper of the target may destroy, but not its result. */
+static void
+model_clobber(xreg x[32], float f[32])
+{
+	int i;
+
+	for (i = 0; i < 32; i++) {
+		if (model_is_caller_saved_x(i) && i != 10)
+			x[i] = ~MODEL_FILL - (xreg)i;
+		if (model_is_caller_saved_f(i))
+			f[i] = -12345.0f;
+	}
+}
+
 /*
  * Run from pc until it reaches end, which is never fetched.
  */
 static void
-model_run(uintptr_t pc, uintptr_t end, xreg x[32])
+model_run(uintptr_t pc, uintptr_t end, xreg x[32], float f[32])
 {
-	float f[32];
 	float fa;
 	float fb;
 	xreg a;
@@ -137,7 +164,6 @@ model_run(uintptr_t pc, uintptr_t end, xreg x[32])
 	uint32_t f7;
 	bool taken;
 
-	memset(f, 0, sizeof(f));
 	while (pc != end) {
 		if (!model_is_code(pc)) {
 			/* A helper: call it and return to ra. */
@@ -146,6 +172,7 @@ model_run(uintptr_t pc, uintptr_t end, xreg x[32])
 			x[10] = ((model_helper)pc)(x[10], x[11], x[12], x[13],
 						   x[14], x[15], x[16], x[17]);
 			pc = x[1];
+			model_clobber(x, f);
 			continue;
 		}
 		w = *(const uint32_t *)pc;
@@ -308,16 +335,22 @@ model_run(uintptr_t pc, uintptr_t end, xreg x[32])
 
 #if !defined(RISCV_MODEL_SELFTEST)
 
+static struct model_func model_func[MODEL_FUNC_MAX];
+static pthread_mutex_t model_lock = PTHREAD_MUTEX_INITIALIZER;
+
 /* Stands for the emitted code in every compiled function. */
 static bool
 model_enter(struct rt_env *env)
 {
 	uint64_t stack[MODEL_STACK / 8];
 	xreg x[32];
+	xreg saved_x[32];
+	float f[32];
+	float saved_f[32];
 	const void *bytecode;
 	uintptr_t code;
-	xreg sp;
 	size_t i;
+	int j;
 
 	bytecode = env->frame->func->bytecode;
 	i = ((uintptr_t)bytecode >> 4) % MODEL_FUNC_MAX;
@@ -326,15 +359,22 @@ model_enter(struct rt_env *env)
 	code = (uintptr_t)model_func[i].code;
 
 	/* Any address outside of the code works as the return address. */
-	memset(x, 0x5a, sizeof(x));
-	x[0] = 0;
-	sp = (xreg)&stack[MODEL_STACK / 8] & ~(xreg)15;
+	for (j = 0; j < 32; j++) {
+		x[j] = j == 0 ? 0 : MODEL_FILL + (xreg)j;
+		f[j] = 1000.0f + (float)j;
+	}
 	x[1] = (xreg)stack;
-	x[2] = sp;
+	x[2] = (xreg)&stack[MODEL_STACK / 8] & ~(xreg)15;
 	x[10] = (xreg)env;
-	model_run(code, (uintptr_t)stack, x);
-	if (x[2] != sp || x[26] != MODEL_FILL || x[27] != x[26])
-		model_fail("callee-saved register lost", code, 0, x[2]);
+	memcpy(saved_x, x, sizeof(x));
+	memcpy(saved_f, f, sizeof(f));
+	model_run(code, (uintptr_t)stack, x, f);
+	for (j = 0; j < 32; j++) {
+		if (!model_is_caller_saved_x(j) && x[j] != saved_x[j])
+			model_fail("callee-saved register lost", code, (uint32_t)j, x[j]);
+		if (!model_is_caller_saved_f(j) && memcmp(&f[j], &saved_f[j], sizeof(f[j])) != 0)
+			model_fail("callee-saved FP register lost", code, (uint32_t)j, 0);
+	}
 	return x[10] != 0;
 }
 
@@ -387,6 +427,7 @@ check_li(xreg value, uint32_t slot, uint32_t rd)
 {
 	struct rt_jit_context ctx;
 	xreg x[32];
+	float f[32];
 	xreg other;
 	uint32_t *p;
 	uint32_t i;
@@ -411,7 +452,8 @@ check_li(xreg value, uint32_t slot, uint32_t rd)
 	other = MODEL_FILL;
 	for (i = 0; i < 32; i++)
 		x[i] = i == 0 ? 0 : other + i;
-	model_run((uintptr_t)&code_area[slot], (uintptr_t)ctx.code, x);
+	memset(f, 0, sizeof(f));
+	model_run((uintptr_t)&code_area[slot], (uintptr_t)ctx.code, x, f);
 	for (i = 1; i < 32; i++) {
 		if (x[i] != (i == rd ? value : other + i))
 			model_fail("wrong value", (uintptr_t)&code_area[slot], i, value);
@@ -490,14 +532,16 @@ main(void)
 	check_call_room(jit_visit_thiscall_op, "a method call written behind the end");
 
 	for (slot = 0; slot < 2; slot++) {
-		/* Around every power of two, and around 2 GiB from the code. */
-		for (bit = 0; bit < XLEN * 3; bit++) {
+		/*
+		 * Around every power of two and its negative, from zero and
+		 * from the code, which includes 2 GiB to both sides of it.
+		 */
+		for (bit = 0; bit < XLEN * 4; bit++) {
 			base = (xreg)1 << (bit % XLEN);
-			if (bit / XLEN == 1)
+			if (bit / XLEN % 2 == 1)
 				base = 0 - base;
-			else if (bit / XLEN == 2)
-				base = (xreg)&code_area[slot] +
-					(bit % 2 ? base : 0 - base);
+			if (bit / XLEN >= 2)
+				base += (xreg)&code_area[slot];
 			for (i = 0; i < sizeof(step) / sizeof(step[0]); i++) {
 				for (sign = 0; sign < 2; sign++) {
 					delta = sign ? 0 - step[i] : step[i];
