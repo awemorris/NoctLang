@@ -157,10 +157,18 @@ struct rt_gc_info {
 	size_t work_cap;
 	size_t work_top;
 
-	/* Objects promoted to tenure region during the current young collection. */
-	struct rt_gc_object **promoted;
-	size_t promoted_cap;
-	size_t promoted_top;
+	/*
+	 * Set when a young collection could not grow the worklist and
+	 * dropped a slot; the collection rescans the reached containers.
+	 */
+	bool work_overflow;
+
+	/*
+	 * Set when the survivors of the young generation do not fit in
+	 * the free space; young collections are skipped until an old
+	 * collection completes.
+	 */
+	bool young_gc_deferred;
 };
 
 /*
