@@ -140,6 +140,27 @@ for option in --disable-jit --force-jit --jit-threshold=0 \
     fi
 done
 
+echo 'CLI GC option tests:'
+
+# A program that keeps more live data than the tenure space can hold, but
+# less than the nursery.  A zero large-object threshold sends all of it to
+# the tenure space and runs out of memory.
+cat > "$work/gc.noct" <<'EOF'
+func main() {
+    var a = [];
+    for (i in 0..2000) a[i] = "item" + i;
+    print(a[1999]);
+}
+EOF
+printf 'item1999\n' > "$work/gc.expected"
+
+"$NOCT" -j0 --gc-graduate-size=131072 "$work/gc.noct" > "$work/gc.out"
+diff "$work/gc.expected" "$work/gc.out"
+
+"$NOCT" -j0 --gc-nursery-size=4194304 --gc-tenure-size=65536 \
+    --gc-lop-threshold=1048576 "$work/gc.noct" > "$work/gc.out"
+diff "$work/gc.expected" "$work/gc.out"
+
 echo 'CLI accelerator option tests:'
 
 printf 'func main() { }\n' > "$work/main.noct"
