@@ -6,27 +6,42 @@
  */
 
 /*
- * A model of the riscv64 JIT on a 64-bit little-endian host.
+ * A model of the riscv64 and riscv32 JITs on a little-endian host.
  *
- * The riscv64 backend is compiled for the host, and the code it emits is
- * executed by a small RV64 interpreter that works on the memory of the host
- * and calls the helpers directly.  The model stops the process at
+ * The backend with the pointer size of the host is compiled for the host, and
+ * the code it emits is executed by a small RISC-V interpreter that works on
+ * the memory of the host and calls the helpers directly.  A 32-bit host has
+ * to align 8-byte values to 8 bytes, as riscv32 does.  The model stops the
+ * process at
  *  - a load from the JIT code: constants must be built by instructions
  *  - a load or a store off its natural boundary
  *  - an instruction that the model does not know
  *
- * With RISCV64_MODEL_SELFTEST the file is a program that checks the constant
+ * With RISCV_MODEL_SELFTEST the file is a program that checks the constant
  * loader alone.  Without it the file replaces the JIT of the "noct" command.
  */
 
 #include <noct/c89compat.h>
+#include <stdint.h>
 
-/* Select the riscv64 backend on the host. */
+/* Select the riscv backend of the pointer size on the host. */
+#undef NOCT_ARCH_X86
 #undef NOCT_ARCH_X86_64
+#undef NOCT_ARCH_ARM32
 #undef NOCT_ARCH_ARM64
+#if UINTPTR_MAX > 0xffffffff
 #define NOCT_ARCH_RISCV64
+#define XLEN		64
+#define LI_MAX		8
+#define jit_put_li	jit_put_li64
+#else
+#define NOCT_ARCH_RISCV32
+#define XLEN		32
+#define LI_MAX		2
+#define jit_put_li	jit_put_li32
+#endif
 
-#if defined(RISCV64_MODEL_SELFTEST)
+#if defined(RISCV_MODEL_SELFTEST)
 #include "jit.c"
 #else
 #define jit_build	model_backend_build
@@ -34,7 +49,6 @@
 #undef jit_build
 #endif
 
-#include <stdint.h>
 #include <inttypes.h>
 #include <math.h>
 #include <pthread.h>
@@ -42,6 +56,11 @@
 #define MODEL_FUNC_MAX	65536
 #define MODEL_CODE_MAX	1024
 #define MODEL_STACK	4096
+#define MODEL_FILL	((xreg)0x5a5a5a5a5a5a5a5aULL)
+
+/* A register, and the same bits as a signed number. */
+typedef uintptr_t xreg;
+typedef intptr_t sxreg;
 
 struct model_func {
 	const void *bytecode;
@@ -53,8 +72,7 @@ struct model_code {
 	uintptr_t end;
 };
 
-typedef bool (*model_helper)(uint64_t, uint64_t, uint64_t, uint64_t,
-			     uint64_t, uint64_t, uint64_t, uint64_t);
+typedef bool (*model_helper)(xreg, xreg, xreg, xreg, xreg, xreg, xreg, xreg);
 
 static struct model_func model_func[MODEL_FUNC_MAX];
 static struct model_code model_code[MODEL_CODE_MAX];
@@ -62,11 +80,11 @@ static int model_code_count;
 static pthread_mutex_t model_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void
-model_fail(const char *what, uintptr_t pc, uint32_t word, uint64_t value)
+model_fail(const char *what, uintptr_t pc, uint32_t word, xreg value)
 {
 	fflush(stdout);
-	fprintf(stderr, "riscv64 model: %s: pc=%#" PRIxPTR " word=%08x value=%#" PRIx64 "\n",
-		what, pc, (unsigned int)word, value);
+	fprintf(stderr, "riscv%d model: %s: pc=%#" PRIxPTR " word=%08x value=%#" PRIxPTR "\n",
+		XLEN, what, pc, (unsigned int)word, value);
 	abort();
 }
 
@@ -84,34 +102,34 @@ model_is_code(uintptr_t addr)
 }
 
 static void
-model_check_access(uintptr_t pc, uint32_t word, uint64_t addr, uint32_t size, bool load)
+model_check_access(uintptr_t pc, uint32_t word, xreg addr, uint32_t size, bool load)
 {
 	if ((addr & (size - 1)) != 0)
 		model_fail("misaligned access", pc, word, addr);
-	if (load && model_is_code((uintptr_t)addr))
+	if (load && model_is_code(addr))
 		model_fail("load from the code", pc, word, addr);
 }
 
-static uint64_t
-model_sext(uint64_t v, int bits)
+static xreg
+model_sext(xreg v, int bits)
 {
-	return (uint64_t)((int64_t)(v << (64 - bits)) >> (64 - bits));
+	return (xreg)((sxreg)(v << (XLEN - bits)) >> (XLEN - bits));
 }
 
 /*
  * Run from pc until it reaches end, which is never fetched.
  */
 static void
-model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
+model_run(uintptr_t pc, uintptr_t end, xreg x[32])
 {
 	float f[32];
 	float fa;
 	float fb;
-	uint64_t a;
-	uint64_t b;
-	uint64_t r;
-	uint64_t imm;
-	uint64_t addr;
+	xreg a;
+	xreg b;
+	xreg r;
+	xreg imm;
+	xreg addr;
 	uintptr_t next;
 	uint32_t w;
 	uint32_t rd;
@@ -127,7 +145,7 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 				model_fail("misaligned stack", pc, 0, x[2]);
 			x[10] = ((model_helper)pc)(x[10], x[11], x[12], x[13],
 						   x[14], x[15], x[16], x[17]);
-			pc = (uintptr_t)x[1];
+			pc = x[1];
 			continue;
 		}
 		w = *(const uint32_t *)pc;
@@ -149,8 +167,8 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 		case 0x13:	/* OP-IMM */
 			if (f3 == 0)
 				r = a + imm;
-			else if (f3 == 1 && (w >> 26) == 0)
-				r = a << ((w >> 20) & 63);
+			else if (f3 == 1 && ((w >> 20) & 0xfff) < XLEN)
+				r = a << ((w >> 20) & (XLEN - 1));
 			else if (f3 == 6)
 				r = a | imm;
 			else if (f3 == 7)
@@ -159,7 +177,7 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 				model_fail("unknown instruction", pc, w, 0);
 			break;
 		case 0x1b:	/* ADDIW */
-			if (f3 != 0)
+			if (f3 != 0 || XLEN != 64)
 				model_fail("unknown instruction", pc, w, 0);
 			r = model_sext(a + imm, 32);
 			break;
@@ -174,11 +192,21 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 				r = a | b;
 			else if (f7 == 0 && f3 == 4)
 				r = a ^ b;
+			else if (XLEN == 32 && f7 == 1 && f3 == 0)
+				r = a * b;
+			else if (XLEN == 32 && f7 == 0 && f3 == 1)
+				r = a << (b & 31);
+			else if (XLEN == 32 && f7 == 0 && f3 == 5)
+				r = a >> (b & 31);
+			else if (XLEN == 32 && f7 == 0x20 && f3 == 5)
+				r = (xreg)((sxreg)a >> (b & 31));
 			else
 				model_fail("unknown instruction", pc, w, 0);
 			break;
 		case 0x3b:	/* OP-32 */
-			if (f7 == 0 && f3 == 0)
+			if (XLEN != 64)
+				model_fail("unknown instruction", pc, w, 0);
+			else if (f7 == 0 && f3 == 0)
 				r = model_sext(a + b, 32);
 			else if (f7 == 0x20 && f3 == 0)
 				r = model_sext(a - b, 32);
@@ -189,18 +217,20 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 			else if (f7 == 0 && f3 == 5)
 				r = model_sext((uint32_t)a >> (b & 31), 32);
 			else if (f7 == 0x20 && f3 == 5)
-				r = (uint64_t)(int64_t)((int32_t)a >> (b & 31));
+				r = (xreg)(sxreg)((int32_t)a >> (b & 31));
 			else
 				model_fail("unknown instruction", pc, w, 0);
 			break;
 		case 0x03:	/* LOAD */
 			addr = a + imm;
+			if (XLEN == 32 && (f3 == 3 || f3 == 6))
+				model_fail("unknown instruction", pc, w, 0);
 			model_check_access(pc, w, addr, 1u << (f3 & 3), true);
 			switch (f3) {
-			case 0: r = (uint64_t)(int64_t)*(int8_t *)addr; break;
-			case 1: r = (uint64_t)(int64_t)*(int16_t *)addr; break;
-			case 2: r = (uint64_t)(int64_t)*(int32_t *)addr; break;
-			case 3: r = *(uint64_t *)addr; break;
+			case 0: r = (xreg)(sxreg)*(int8_t *)addr; break;
+			case 1: r = (xreg)(sxreg)*(int16_t *)addr; break;
+			case 2: r = (xreg)(sxreg)*(int32_t *)addr; break;
+			case 3: r = (xreg)*(uint64_t *)addr; break;
 			case 4: r = *(uint8_t *)addr; break;
 			case 5: r = *(uint16_t *)addr; break;
 			case 6: r = *(uint32_t *)addr; break;
@@ -213,7 +243,7 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 			model_check_access(pc, w, addr, 1u << (f3 & 3), false);
 			if ((w & 0x7f) == 0x27 && f3 == 2)
 				memcpy((void *)addr, &f[(w >> 20) & 31], 4);
-			else if ((w & 0x7f) == 0x23 && f3 < 4)
+			else if ((w & 0x7f) == 0x23 && ((size_t)1 << f3) <= sizeof(b))
 				memcpy((void *)addr, &b, (size_t)1 << f3);
 			else
 				model_fail("unknown instruction", pc, w, 0);
@@ -241,25 +271,25 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 			switch (f3) {
 			case 0: taken = a == b; break;
 			case 1: taken = a != b; break;
-			case 4: taken = (int64_t)a < (int64_t)b; break;
-			case 5: taken = (int64_t)a >= (int64_t)b; break;
+			case 4: taken = (sxreg)a < (sxreg)b; break;
+			case 5: taken = (sxreg)a >= (sxreg)b; break;
 			default: model_fail("unknown instruction", pc, w, 0);
 			}
 			imm = model_sext(((w >> 31) << 12) | (((w >> 7) & 1) << 11) |
 					 ((f7 & 0x3f) << 5) | (((w >> 8) & 15) << 1), 13);
 			if (taken)
-				next = pc + (uintptr_t)imm;
+				next = pc + imm;
 			break;
 		case 0x6f:	/* JAL */
 			imm = model_sext(((w >> 31) << 20) | (((w >> 12) & 0xff) << 12) |
 					 (((w >> 20) & 1) << 11) | (((w >> 21) & 0x3ff) << 1), 21);
 			r = next;
-			next = pc + (uintptr_t)imm;
+			next = pc + imm;
 			break;
 		case 0x67:	/* JALR */
 			r = next;
 			/* Bit 0 is kept: a helper of the host may be at an odd address. */
-			next = (uintptr_t)(a + imm);
+			next = a + imm;
 			break;
 		default:
 			model_fail("unknown instruction", pc, w, 0);
@@ -276,17 +306,17 @@ model_run(uintptr_t pc, uintptr_t end, uint64_t x[32])
 	}
 }
 
-#if !defined(RISCV64_MODEL_SELFTEST)
+#if !defined(RISCV_MODEL_SELFTEST)
 
 /* Stands for the emitted code in every compiled function. */
 static bool
 model_enter(struct rt_env *env)
 {
 	uint64_t stack[MODEL_STACK / 8];
-	uint64_t x[32];
+	xreg x[32];
 	const void *bytecode;
 	uintptr_t code;
-	uint64_t sp;
+	xreg sp;
 	size_t i;
 
 	bytecode = env->frame->func->bytecode;
@@ -298,17 +328,17 @@ model_enter(struct rt_env *env)
 	/* Any address outside of the code works as the return address. */
 	memset(x, 0x5a, sizeof(x));
 	x[0] = 0;
-	sp = (uint64_t)(uintptr_t)&stack[MODEL_STACK / 8] & ~(uint64_t)15;
-	x[1] = (uint64_t)(uintptr_t)stack;
+	sp = (xreg)&stack[MODEL_STACK / 8] & ~(xreg)15;
+	x[1] = (xreg)stack;
 	x[2] = sp;
-	x[10] = (uint64_t)(uintptr_t)env;
+	x[10] = (xreg)env;
 	model_run(code, (uintptr_t)stack, x);
-	if (x[2] != sp || x[26] != 0x5a5a5a5a5a5a5a5aULL || x[27] != x[26])
+	if (x[2] != sp || x[26] != MODEL_FILL || x[27] != x[26])
 		model_fail("callee-saved register lost", code, 0, x[2]);
 	return x[10] != 0;
 }
 
-/* Build by the riscv64 backend, then hand the code to the model. */
+/* Build by the riscv backend, then hand the code to the model. */
 bool
 jit_build(struct rt_env *env, struct rt_func *func)
 {
@@ -342,7 +372,7 @@ jit_build(struct rt_env *env, struct rt_func *func)
 	return true;
 }
 
-#else /* !defined(RISCV64_MODEL_SELFTEST) */
+#else /* !defined(RISCV_MODEL_SELFTEST) */
 
 static uint32_t code_area[64];
 static int longest;
@@ -350,11 +380,11 @@ static unsigned long checked;
 
 /* Emit one constant at a slot of the area, run it, and compare. */
 static void
-check_li(uint64_t value, uint32_t slot, uint32_t rd, bool is_32)
+check_li(xreg value, uint32_t slot, uint32_t rd)
 {
 	struct rt_jit_context ctx;
-	uint64_t x[32];
-	uint64_t want;
+	xreg x[32];
+	xreg other;
 	uint32_t *p;
 	uint32_t i;
 	bool ok;
@@ -362,8 +392,7 @@ check_li(uint64_t value, uint32_t slot, uint32_t rd, bool is_32)
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.code = &code_area[slot];
 	ctx.code_end = &code_area[64];
-	want = is_32 ? (uint64_t)(int64_t)(int32_t)value : value;
-	ok = jit_put_li64(&ctx, rd, want);
+	ok = jit_put_li(&ctx, rd, value);
 	if (!ok)
 		model_fail("not emitted", 0, 0, value);
 
@@ -376,11 +405,12 @@ check_li(uint64_t value, uint32_t slot, uint32_t rd, bool is_32)
 	if ((uint32_t *)ctx.code - &code_area[slot] > longest)
 		longest = (int)((uint32_t *)ctx.code - &code_area[slot]);
 
+	other = MODEL_FILL;
 	for (i = 0; i < 32; i++)
-		x[i] = i == 0 ? 0 : 0xdeadbeef00000000ULL + i;
+		x[i] = i == 0 ? 0 : other + i;
 	model_run((uintptr_t)&code_area[slot], (uintptr_t)ctx.code, x);
 	for (i = 1; i < 32; i++) {
-		if (x[i] != (i == rd ? want : 0xdeadbeef00000000ULL + i))
+		if (x[i] != (i == rd ? value : other + i))
 			model_fail("wrong value", (uintptr_t)&code_area[slot], i, value);
 	}
 	checked++;
@@ -389,12 +419,12 @@ check_li(uint64_t value, uint32_t slot, uint32_t rd, bool is_32)
 int
 main(void)
 {
-	static const uint64_t step[] = {
+	static const xreg step[] = {
 		0, 1, 2, 0x7fe, 0x7ff, 0x800, 0x801, 0xfff, 0x1000, 0x1001
 	};
-	uint64_t base;
 	uint64_t seed;
-	uint64_t delta;
+	xreg base;
+	xreg delta;
 	size_t i;
 	uint32_t slot;
 	uint32_t bit;
@@ -406,18 +436,18 @@ main(void)
 
 	for (slot = 0; slot < 2; slot++) {
 		/* Around every power of two, and around 2 GiB from the code. */
-		for (bit = 0; bit < 64 * 3; bit++) {
-			base = (uint64_t)1 << (bit % 64);
-			if (bit / 64 == 1)
+		for (bit = 0; bit < XLEN * 3; bit++) {
+			base = (xreg)1 << (bit % XLEN);
+			if (bit / XLEN == 1)
 				base = 0 - base;
-			else if (bit / 64 == 2)
-				base = (uint64_t)(uintptr_t)&code_area[slot] +
+			else if (bit / XLEN == 2)
+				base = (xreg)&code_area[slot] +
 					(bit % 2 ? base : 0 - base);
 			for (i = 0; i < sizeof(step) / sizeof(step[0]); i++) {
 				for (sign = 0; sign < 2; sign++) {
 					delta = sign ? 0 - step[i] : step[i];
-					check_li(base + delta, slot, REG_T0, false);
-					check_li(base + delta, slot, REG_A7, true);
+					check_li(base + delta, slot, REG_T0);
+					check_li((xreg)(sxreg)(int32_t)(base + delta), slot, REG_A7);
 				}
 			}
 		}
@@ -428,14 +458,14 @@ main(void)
 			seed ^= seed << 13;
 			seed ^= seed >> 7;
 			seed ^= seed << 17;
-			check_li((uint64_t)((int64_t)seed >> (i % 64)), slot, REG_A2, false);
-			check_li(seed << (i % 64), slot, REG_A2, false);
-			check_li(seed, slot, REG_A2, true);
+			check_li((xreg)((sxreg)seed >> (i % XLEN)), slot, REG_A2);
+			check_li((xreg)seed << (i % XLEN), slot, REG_A2);
+			check_li((xreg)(sxreg)(int32_t)seed, slot, REG_A2);
 		}
 	}
 
-	printf("riscv64 constants: %lu checked, %d instructions at most\n", checked, longest);
-	return longest <= 8 ? 0 : 1;
+	printf("riscv%d constants: %lu checked, %d instructions at most\n", XLEN, checked, longest);
+	return longest <= LI_MAX ? 0 : 1;
 }
 
-#endif /* !defined(RISCV64_MODEL_SELFTEST) */
+#endif /* !defined(RISCV_MODEL_SELFTEST) */
