@@ -168,7 +168,7 @@ static void rt_gc_scan_container(struct rt_env *env, struct rt_gc_object *obj);
 static bool rt_gc_work_push(struct rt_env *env, struct rt_gc_object **slot);
 static void rt_gc_young_work_push(struct rt_env *env, struct rt_gc_object **slot);
 static void rt_gc_young_rescan(struct rt_env *env);
-static void rt_gc_note_promoted_cross_refs(struct rt_env *env, struct rt_gc_object *obj);
+static void rt_gc_note_cross_refs(struct rt_env *env, struct rt_gc_object *obj);
 static void rt_gc_copy_young_object(struct rt_env *env, struct rt_gc_object **root);
 static void rt_gc_array_dict_follow_newer(struct rt_env *env, struct rt_gc_object **obj);
 static struct rt_gc_object *rt_gc_promote_object(struct rt_env *env, struct rt_gc_object *obj);
@@ -1887,7 +1887,6 @@ rt_gc_young_gc_body(
 	int sp;
 	uint32_t finalize_size;
 	uint32_t finalize_count;
-	struct rt_gc_object *tenure_mark;
 	struct rt_gc_object ***work;
 
 	/* Ensures the worklist can always take a root slot. */
@@ -1952,13 +1951,7 @@ rt_gc_young_gc_body(
 			return false;
 	}
 
-	/*
-	 * Remembers the tenure list head: everything inserted in front
-	 * of it from here on was placed in the tenure region by this
-	 * collection, as nothing is unlinked from the list meanwhile.
-	 */
 	env->vm->gc.work_overflow = false;
-	tenure_mark = env->vm->gc.tenure_list;
 
 	/*
 	 * Mark and Copy objects.
@@ -2018,9 +2011,15 @@ rt_gc_young_gc_body(
 	while (env->vm->gc.work_overflow)
 		rt_gc_young_rescan(env);
 
-	/* Records cross-generation references of the objects placed in tenure. */
-	for (obj = env->vm->gc.tenure_list; obj != tenure_mark; obj = obj->next)
-		rt_gc_note_promoted_cross_refs(env, obj);
+	/*
+	 * Remembers the visited tenure objects that refer to young ones: a
+	 * promoted one, a copy that did not fit in the graduate space, and an
+	 * old one whose slots the trace redirected to a young generation.
+	 */
+	for (obj = env->vm->gc.tenure_list; obj != NULL; obj = obj->next) {
+		if (obj->is_marked)
+			rt_gc_note_cross_refs(env, obj);
+	}
 
 	/* Prunes the entries that no longer hold a young reference. */
 	obj = env->vm->gc.remember_set;
@@ -2308,70 +2307,19 @@ rt_gc_young_rescan(
 	}
 }
 
-/* Records cross-generation references from a newly promoted container. */
+/* Remembers a visited tenure object that refers to a young object. */
 static void
-rt_gc_note_promoted_cross_refs(
+rt_gc_note_cross_refs(
 	struct rt_env *env,
 	struct rt_gc_object *obj)
 {
-	struct rt_array *arr;
-	struct rt_dict *dict;
-	uint32_t i;
-
 	/*
-	 * A promoted object now lives in the tenure region. If it still
-	 * points at young data, the next young collection has to know, so it
-	 * goes on the remember set. Runs after the worklist drains, when
-	 * every child slot holds its final address.
+	 * The next young collection has to find the young objects that this
+	 * one refers to.  This runs after the last scan, when every slot
+	 * holds its final address.
 	 */
-	if (obj->type == RT_GC_TYPE_ARRAY) {
-		arr = (struct rt_array *)obj;
-		if (arr->head.rem_flg)
-			return;
-
-		for (i = 0; i < arr->size; i++) {
-			if (IS_REF_VAL(&arr->table[i]) &&
-			    IS_YOUNG_OBJ(arr->table[i].val.obj)) {
-				if (arr->table[i].val.obj->forward != NULL &&
-				    arr->table[i].val.obj->forward->region == RT_GC_REGION_TENURE)
-					continue;
-
-				arr->head.rem_flg = true;
-				INSERT_TO_LIST(&arr->head, env->vm->gc.remember_set, rem_prev, rem_next);
-				break;
-			}
-		}
-	} else if (obj->type == RT_GC_TYPE_DICT) {
-		dict = (struct rt_dict *)obj;
-		if (dict->head.rem_flg)
-			return;
-
-		for (i = 0; i < dict->alloc_size; i++) {
-			if (dict->key[i].type != NOCT_VALUE_STRING)
-				continue;
-
-			if (IS_YOUNG_OBJ(dict->key[i].val.obj)) {
-				if (dict->key[i].val.obj->forward != NULL &&
-				    dict->key[i].val.obj->forward->region == RT_GC_REGION_TENURE)
-					continue;
-
-				dict->head.rem_flg = true;
-				INSERT_TO_LIST(&dict->head, env->vm->gc.remember_set, rem_prev, rem_next);
-				break;
-			}
-
-			if (IS_REF_VAL(&dict->value[i]) &&
-			    IS_YOUNG_OBJ(dict->value[i].val.obj)) {
-				if (dict->value[i].val.obj->forward != NULL &&
-				    dict->value[i].val.obj->forward->region == RT_GC_REGION_TENURE)
-					continue;
-
-				dict->head.rem_flg = true;
-				INSERT_TO_LIST(&dict->head, env->vm->gc.remember_set, rem_prev, rem_next);
-				break;
-			}
-		}
-	}
+	if (!obj->rem_flg && rt_gc_has_young_reference(obj))
+		rt_gc_remember(env, obj);
 }
 
 /* Marks and copies the object graph reachable from one root slot. */
@@ -2800,7 +2748,6 @@ rt_gc_copy_array_to_graduate(
 	struct rt_array *old_obj)
 {
 	struct rt_array *new_obj;
-	uint32_t i;
 	size_t size;
 
 	assert(env != NULL);
@@ -2826,18 +2773,6 @@ rt_gc_copy_array_to_graduate(
 	new_obj->size = old_obj->size;
 	memcpy(new_obj->table, old_obj->table, old_obj->size * sizeof(struct rt_value));
 
-	/* Records cross-generation references if fallback placed it in tenure. */
-	if (new_obj->head.region == RT_GC_REGION_TENURE) {
-		for (i = 0; i < new_obj->size; i++) {
-			if (IS_REF_VAL(&new_obj->table[i]) &&
-			    IS_YOUNG_OBJ(new_obj->table[i].val.obj)) {
-				new_obj->head.rem_flg = true;
-				INSERT_TO_LIST(&new_obj->head, env->vm->gc.remember_set, rem_prev, rem_next);
-				break;
-			}
-		}
-	}
-
 #if defined(NOCT_USE_MULTITHREAD)
 	/* Preserves ownership and synchronization state across the move. */
 	new_obj->shared = old_obj->shared;
@@ -2857,7 +2792,6 @@ rt_gc_copy_dict_to_graduate(
 	struct rt_dict *old_obj)
 {
 	struct rt_dict *new_obj;
-	uint32_t i;
 	size_t size;
 
 	assert(env != NULL);
@@ -2881,30 +2815,6 @@ rt_gc_copy_dict_to_graduate(
 	new_obj->size = old_obj->size;
 	memcpy(new_obj->key, old_obj->key, old_obj->alloc_size * sizeof(struct rt_value));
 	memcpy(new_obj->value, old_obj->value, old_obj->alloc_size * sizeof(struct rt_value));
-
-	/*
-	 * Checks for cross-generation references if fallback placed it in
-	 * tenure, scanning every open-addressed slot and skipping empty ones.
-	 */
-	if (new_obj->head.region == RT_GC_REGION_TENURE) {
-		for (i = 0; i < (uint32_t)new_obj->alloc_size; i++) {
-			if (new_obj->key[i].type != NOCT_VALUE_STRING)
-				continue;
-
-			if (IS_YOUNG_OBJ(new_obj->key[i].val.obj)) {
-				new_obj->head.rem_flg = true;
-				INSERT_TO_LIST(&new_obj->head, env->vm->gc.remember_set, rem_prev, rem_next);
-				break;
-			}
-
-			if (IS_REF_VAL(&new_obj->value[i]) &&
-			    IS_YOUNG_OBJ(new_obj->value[i].val.obj)) {
-				new_obj->head.rem_flg = true;
-				INSERT_TO_LIST(&new_obj->head, env->vm->gc.remember_set, rem_prev, rem_next);
-				break;
-			}
-		}
-	}
 
 	/* Transfers native ownership and frozen state. */
 	new_obj->native_pointer = old_obj->native_pointer;
