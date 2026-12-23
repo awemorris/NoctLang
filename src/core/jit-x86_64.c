@@ -4167,7 +4167,7 @@ jit_visit_call_op(
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(func);
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 	for (i = 0; i < arg_count; i++) {
 		CONSUME_TMPVAR(arg_tmp);
 		arg[i] = arg_tmp;
@@ -4280,7 +4280,7 @@ jit_visit_thiscall_op(
 	symbol = NULL;
 	symbol_len = 0;
 	symbol_hash = (uint32_t)arg_tmp;
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 	for (i = 0; i < arg_count; i++) {
 		CONSUME_TMPVAR(arg_tmp);
 		arg[i] = arg_tmp;

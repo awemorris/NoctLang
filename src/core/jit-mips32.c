@@ -1648,7 +1648,7 @@ jit_visit_call_op(
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(func);
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 
 	/* Read each call argument temporary index. */
 	for (i = 0; i < arg_count; i++) {
@@ -1741,7 +1741,7 @@ jit_visit_thiscall_op(
 	symbol = NULL;
 	len = 0;
 	hash = (uint32_t)arg_tmp;
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 
 	/* Read each call argument temporary index. */
 	for (i = 0; i < arg_count; i++) {
