@@ -289,12 +289,14 @@ rt_gc_alloc_string(
 				continue;
 			} else {
 				/*
-				 * Each collection emptied the nursery, but
-				 * other threads filled it again before this
-				 * one took its share. Allocate in the tenure
-				 * region instead: small allocations of other
-				 * threads do not compete for it, so failing
-				 * there is a real out-of-memory.
+				 * Either each collection emptied the nursery,
+				 * but other threads filled it again before
+				 * this one took its share, or the collections
+				 * were skipped because the survivors would
+				 * not fit. Allocate in the tenure region
+				 * instead: failing there, after an old
+				 * collection and a compaction, is a real
+				 * out-of-memory.
 				 */
 				rts = rt_gc_alloc_string_tenure(env, data, len, hash);
 				noct_free(saved);
@@ -406,7 +408,7 @@ rt_gc_alloc_array(
 				(void)rt_gc_young_gc(env);
 				continue;
 			} else {
-				/* Other threads refilled the nursery: see rt_gc_alloc_string(). */
+				/* The nursery is still full: see rt_gc_alloc_string(). */
 				return rt_gc_alloc_array_tenure(env, size);
 			}
 		}
@@ -514,7 +516,7 @@ rt_gc_alloc_dict(
 				(void)rt_gc_young_gc(env);
 				continue;
 			} else {
-				/* Other threads refilled the nursery: see rt_gc_alloc_string(). */
+				/* The nursery is still full: see rt_gc_alloc_string(). */
 				return rt_gc_alloc_dict_tenure(env, size);
 			}
 		}
@@ -644,7 +646,7 @@ rt_gc_alloc_packed(
 				(void)rt_gc_young_gc(env);
 				continue;
 			} else {
-				/* Other threads refilled the nursery: see rt_gc_alloc_string(). */
+				/* The nursery is still full: see rt_gc_alloc_string(). */
 				return rt_gc_alloc_packed_tenure(env,
 								 type,
 								 size,
@@ -1586,6 +1588,9 @@ rt_gc_alloc_packed_tenure(
 		/* Selects the inline payload buffer or caller-supplied storage. */
 		if (preallocated == NULL) {
 			p = (char *)packed + sizeof(struct rt_packed);
+
+			/* A reused block still has the contents of its last owner. */
+			memset(p, 0, size);
 		} else {
 			p = preallocated;
 		}
