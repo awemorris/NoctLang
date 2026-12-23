@@ -271,7 +271,8 @@ headers or host libc.
 `-DNOCT_ENABLE_GC_CHECK=ON` builds a runtime that walks the whole heap at
 every collection and compares each reference with the remember set.  It prints
 the first mistake to stderr and aborts.  The option is off by default, and a
-build without it contains no trace of the check.  Each check costs time in
+build without it contains no trace of the check.  The `debug-st` and
+`debug-mt` presets turn it on.  Each check costs time in
 proportion to the tenure space, so run such a build with a small one, as in
 `--gc-tenure-size=16777216`.
 
