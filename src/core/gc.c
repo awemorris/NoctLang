@@ -183,6 +183,7 @@ static struct rt_gc_object *rt_gc_copy_packed_to_graduate(struct rt_env *env, st
 static void rt_gc_old_gc(struct rt_env *env);
 static bool rt_gc_old_gc_body(struct rt_env *env);
 static bool rt_gc_mark_old_object(struct rt_env *env, struct rt_gc_object **obj);
+static void rt_gc_redirect_old_slot(struct rt_env *env, struct rt_gc_object *owner, struct rt_gc_object **slot);
 static void rt_gc_finalize_object(struct rt_gc_object *obj);
 static void rt_gc_free_old_object(struct rt_env *env, struct rt_gc_object *obj);
 static struct rt_gc_object *rt_gc_compact_remap(struct rt_env *env, struct rt_gc_object *obj);
@@ -3043,6 +3044,7 @@ rt_gc_mark_old_object(
 			arr = (struct rt_array *)*obj;
 			for (i = 0; i < arr->size; i++) {
 				if (IS_REF_VAL(&arr->table[i])) {
+					rt_gc_redirect_old_slot(env, &arr->head, &arr->table[i].val.obj);
 					if (!rt_gc_work_push(env, &arr->table[i].val.obj))
 						goto fail;
 				}
@@ -3057,6 +3059,7 @@ rt_gc_mark_old_object(
 					goto fail;
 
 				if (IS_REF_VAL(&dict->value[i])) {
+					rt_gc_redirect_old_slot(env, &dict->head, &dict->value[i].val.obj);
 					if (!rt_gc_work_push(env, &dict->value[i].val.obj))
 						goto fail;
 				}
@@ -3071,6 +3074,28 @@ fail:
 	/* Clears the worklist so an aborted mark never leaves stale entries. */
 	gc->work_top = 0;
 	return false;
+}
+
+/*
+ * Redirects a slot to the newest generation, and remembers its owner in tenure
+ * when that generation is young.
+ *
+ * The older generation is freed by the sweep, and its entry in the remember
+ * set goes with it, so the owner has to take the entry over.
+ */
+static void
+rt_gc_redirect_old_slot(
+	struct rt_env *env,
+	struct rt_gc_object *owner,
+	struct rt_gc_object **slot)
+{
+	rt_gc_array_dict_follow_newer(env, slot);
+
+	/* Remembers the owner of a young reference. */
+	if (owner->region == RT_GC_REGION_TENURE &&
+	    *slot != NULL &&
+	    IS_YOUNG_OBJ(*slot))
+		rt_gc_remember(env, owner);
 }
 
 /* Finalizes a native owner, detaching it before invoking foreign code. */
