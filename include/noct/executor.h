@@ -369,6 +369,8 @@ noct_ex_safepoint_helper(
  * Grows the current frame to the given number of tmpvar slots, so that
  * every slot used by a translated function is a GC root. The added slots
  * are cleared. A smaller number leaves the frame unchanged.
+ *
+ * Call this first in the function, before any allocation or safepoint.
  */
 NOCT_DLL
 bool

@@ -288,6 +288,12 @@ cback_translate_func(
 		return false;
 	}
 
+	/* Reject a function whose frame the runtime would refuse at every call. */
+	if (func->tmpvar_size > LIR_TMPVAR_MAX) {
+		printf("%s: %s(): %s\n", func->file_name, func->func_name, N_TR("Too many local variables."));
+		return false;
+	}
+
 	/* Clear the staging entry before populating its metadata. */
 	memset(&entry, 0, sizeof(entry));
 
