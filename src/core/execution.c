@@ -2600,6 +2600,46 @@ noct_ex_safepoint_helper(
 }
 
 /*
+ * Grows the current frame for a function translated to C.
+ *
+ * A native function is entered with slots for its parameters only, and the
+ * GC neither marks nor updates a slot outside the recorded size. Translated
+ * code calls this before it touches any other slot.
+ */
+NOCT_DLL
+bool
+CDECL
+noct_ex_reserve_tmpvar_helper(
+	NoctEnv *env,
+	uint32_t count)
+{
+	struct rt_frame *frame;
+
+	assert(env != NULL);
+
+	frame = env->frame;
+
+	/* Reject a function which does not fit in a frame. */
+	if (count > RT_TMPVAR_MAX) {
+		rt_error(env, N_TR("Too many local variables."));
+		return false;
+	}
+
+	/* Keep a frame which already has enough slots. */
+	if (count <= frame->tmpvar_size)
+		return true;
+
+	/* Clear the values left by earlier calls before the GC can see them. */
+	memset(&frame->tmpvar[frame->tmpvar_size], 0, sizeof(struct rt_value) * (size_t)(count - frame->tmpvar_size));
+
+	/* Publish the added slots as GC roots. */
+	frame->tmpvar_size = count;
+
+	/* Succeeded: every slot of the function is rooted. */
+	return true;
+}
+
+/*
  * Opmized Code Only
  */
 #ifdef NOCT_USE_OPTIMIZER

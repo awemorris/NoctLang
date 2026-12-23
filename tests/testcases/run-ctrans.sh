@@ -41,6 +41,16 @@ mkdir -p "$work_dir"
 # same golden output.
 for level in 0 2; do
 	echo "(-O$level)"
+
+	# Frame size across nested, failing and early-returning calls.
+	"$noct" --ansic -O$level "$work_dir/frame-O$level.c" \
+		"$root/tests/testcases/ctrans-frame.noct"
+	"$cc" -I"$root/include" "$root/tests/testcases/ctrans-frame-test.c" \
+		"$work_dir/frame-O$level.c" \
+		"$build_dir/libnoctapi.a" "$build_dir/libnoct.a" -lm \
+		-o "$work_dir/frame-O$level"
+	"$work_dir/frame-O$level"
+
 	for tc in "$root"/tests/testcases/ctrans/*.noct; do
 		name=$(basename "$tc" .noct)-O$level
 		expected="$tc.out"

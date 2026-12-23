@@ -366,6 +366,18 @@ noct_ex_safepoint_helper(
 	NoctEnv *rt);
 
 /*
+ * Grows the current frame to the given number of tmpvar slots, so that
+ * every slot used by a translated function is a GC root. The added slots
+ * are cleared. A smaller number leaves the frame unchanged.
+ */
+NOCT_DLL
+bool
+CDECL
+noct_ex_reserve_tmpvar_helper(
+	NoctEnv *rt,
+	uint32_t count);
+
+/*
  * For ABCE Optimized Code
  */
 

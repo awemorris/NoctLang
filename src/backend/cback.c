@@ -339,6 +339,10 @@ cback_translate_func(
 	fprintf(fp, "bool L_%s(struct rt_env *env)\n", entry.c_name);
 	fprintf(fp, "{\n");
 
+	/* Root every slot of the frame before the body touches one. */
+	fprintf(fp, "    if (!noct_ex_reserve_tmpvar_helper(env, %uu))\n", (unsigned int)func->tmpvar_size);
+	fprintf(fp, "        return false;\n");
+
 	/* Translate the bytecode stream into C statements. */
 	ok = cback_visit_bytecode(func);
 	if (!ok) {
