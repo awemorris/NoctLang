@@ -569,7 +569,9 @@ endif()
 
 # zedBSD
 if(NOCT_TARGET_ZEDBSD)
-  list(APPEND NOCT_PUBLIC_CPPFLAGS NOCT_MEMORY_SMALL NOCT_FORCE_SOFT_FMAF)
+  # The system reserves memory when it is allocated, so the tenure region of
+  # 64 MiB is smaller than on the other systems with a lot of memory.
+  list(APPEND NOCT_PUBLIC_CPPFLAGS NOCT_GC_TENURE_SIZE=67108864 NOCT_FORCE_SOFT_FMAF)
   set(NOCT_ZEDBSD_COMPILE_OPTIONS
     -nostdinc
     -U__linux__
