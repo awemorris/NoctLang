@@ -135,7 +135,7 @@ om_write_array(
 	if (index >= arr->alloc_size) {
 		/* Doubles capacity until it covers the target index. */
 		new_size = arr->alloc_size * 2;
-		while (new_size < index) {
+		while (new_size <= index) {
 			/* Refuses a capacity that would overflow size_t. */
 			if (new_size > SIZE_MAX / 2) {
 				rt_out_of_memory(env);
