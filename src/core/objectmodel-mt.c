@@ -2914,6 +2914,63 @@ retry:
 
 /*
  * ===========================================================================
+ *  Identity
+ * ===========================================================================
+ */
+
+/*
+ * Checks whether two values of a reference type refer to the same object.
+ *
+ * An array or dictionary that has grown is a chain of generations, and two
+ * references to it may hold the addresses of different ones.  A chain never
+ * branches, so both refer to the same object exactly when the newest
+ * generation of one is reached from the other.
+ *
+ * The two newest generations are not compared, because another thread may
+ * expand the object between the two walks.  The walk from b still passes the
+ * generation that was the newest one of a.  There must be no safepoint in
+ * between, or a collection moves the generations.
+ */
+bool
+om_is_same_object(
+	struct rt_env *env,
+	struct rt_value *a,
+	struct rt_value *b)
+{
+	struct rt_array *arr_end;
+	struct rt_array *arr;
+	struct rt_dict *dict_end;
+	struct rt_dict *dict;
+
+	/* Compares the types first, and then the addresses themselves. */
+	if (a->type != b->type)
+		return false;
+	if (a->val.obj == b->val.obj)
+		return true;
+
+	/* Looks for the newest generation of a container in the other chain. */
+	if (a->type == NOCT_VALUE_ARRAY) {
+		arr_end = follow_array_pointer(env, a);
+		arr = atomic_load_acquire_ptr((void **)&b->val.arr);
+		while (arr != NULL && arr != arr_end)
+			arr = atomic_load_acquire_ptr((void **)&arr->newer);
+
+		return arr != NULL;
+	} else if (a->type == NOCT_VALUE_DICT) {
+		dict_end = follow_dict_pointer(env, a);
+		dict = atomic_load_acquire_ptr((void **)&b->val.dict);
+		while (dict != NULL && dict != dict_end)
+			dict = atomic_load_acquire_ptr((void **)&dict->newer);
+
+		return dict != NULL;
+	}
+
+	/* Reports that other objects have a single address. */
+	return false;
+}
+
+/*
+ * ===========================================================================
  *  GC
  * ===========================================================================
  */

@@ -12,6 +12,7 @@
 #include <noct/noct.h>
 #include "runtime.h"
 #include "bytecode.h"
+#include "objectmodel.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1759,6 +1760,7 @@ noct_ex_eq_helper(
 	struct rt_value *dst_val;
 	struct rt_value *src1_val;
 	struct rt_value *src2_val;
+	bool is_same;
 
 	dst_val = &env->frame->tmpvar[dst];
 	src1_val = &env->frame->tmpvar[src1];
@@ -1885,12 +1887,9 @@ noct_ex_eq_helper(
 	case NOCT_VALUE_PACKED:
 	case NOCT_VALUE_FUNC:
 		/* Reference types compare by identity. */
+		is_same = om_is_same_object(env, src1_val, src2_val);
 		dst_val->type = NOCT_VALUE_INT;
-		if (src2_val->type == src1_val->type &&
-		    src1_val->val.obj == src2_val->val.obj)
-			dst_val->val.i = 1;
-		else
-			dst_val->val.i = 0;
+		dst_val->val.i = is_same ? 1 : 0;
 		break;
 	default:
 		dst_val->type = NOCT_VALUE_INT;
@@ -1916,6 +1915,7 @@ noct_ex_neq_helper(
 	struct rt_value *dst_val;
 	struct rt_value *src1_val;
 	struct rt_value *src2_val;
+	bool is_same;
 
 	dst_val = &env->frame->tmpvar[dst];
 	src1_val = &env->frame->tmpvar[src1];
@@ -2035,12 +2035,9 @@ noct_ex_neq_helper(
 	case NOCT_VALUE_PACKED:
 	case NOCT_VALUE_FUNC:
 		/* Reference types compare by identity. */
+		is_same = om_is_same_object(env, src1_val, src2_val);
 		dst_val->type = NOCT_VALUE_INT;
-		if (src2_val->type == src1_val->type &&
-		    src1_val->val.obj == src2_val->val.obj)
-			dst_val->val.i = 0;
-		else
-			dst_val->val.i = 1;
+		dst_val->val.i = is_same ? 0 : 1;
 		break;
 	default:
 		dst_val->type = NOCT_VALUE_INT;
