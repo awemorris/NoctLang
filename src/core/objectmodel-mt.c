@@ -1644,6 +1644,13 @@ expand_array(
 	/* Publishes the new generation via release store on newer. */
 	atomic_store_release_ptr((void **)&arr->newer, new_arr);
 
+	/*
+	 * Records the link from an old generation in tenure to a young one.
+	 * There must be no safepoint between the publication and this call,
+	 * or a young collection misses the new generation.
+	 */
+	rt_gc_newer_write_barrier(env, &arr->head, &new_arr->head);
+
 	/* Releases the old generation lock before the new generation lock. */
 	if (locked) {
 		sub_array_write_unlock(env, arr);
@@ -1750,6 +1757,13 @@ expand_dict(
 	atomic_store_release_ptr((void **)&dict->newer, new_dict);
 	dict->native_pointer = NULL;
 	dict->native_finalizer = NULL;
+
+	/*
+	 * Records the link from an old generation in tenure to a young one.
+	 * There must be no safepoint between the publication and this call,
+	 * or a young collection misses the new generation.
+	 */
+	rt_gc_newer_write_barrier(env, &dict->head, &new_dict->head);
 
 	/* Releases the old generation lock before the new generation lock. */
 	if (locked) {

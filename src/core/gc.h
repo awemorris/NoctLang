@@ -26,6 +26,8 @@
  * - Remember Set:
  *   Tracks tenure-region arrays or dictionaries that reference
  *   young-generation objects (in the nursery or graduate region).
+ *   The link from a superseded generation of a container to the newer
+ *   one is such a reference, too.
  *   Maintained via a write barrier triggered on container updates.
  *   Ensures proper GC reachability across regions.
  */
@@ -245,6 +247,9 @@ void rt_gc_array_write_barrier(struct rt_env *env, struct rt_array *arr, size_t 
 
 /* Write barrier: registers a container in the remember set if it references a young object. */
 void rt_gc_dict_write_barrier(struct rt_env *env, struct rt_dict *dict, struct rt_value *val);
+
+/* Write barrier: registers a superseded container in the remember set if its new generation is a young object. */
+void rt_gc_newer_write_barrier(struct rt_env *env, struct rt_gc_object *older, struct rt_gc_object *newer);
 
 /* Pins a C global variable. */
 bool rt_gc_pin_global(struct rt_env *env, struct rt_value *val);

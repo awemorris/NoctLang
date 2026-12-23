@@ -85,6 +85,15 @@
 /* Checks whether a GC object resides in the nursery or graduate region. */
 #define IS_YOUNG_OBJ(o)		((o)->region < RT_GC_REGION_TENURE)
 
+/*
+ * Checks whether a value refers to a young object.  The address may be NULL,
+ * because a value gets its type before its object is allocated.
+ */
+#define IS_YOUNG_REF_VAL(v)							\
+	(IS_REF_VAL(v) &&							\
+	 (v)->val.obj != NULL &&						\
+	 IS_YOUNG_OBJ((v)->val.obj))
+
 /* Checks the heap in a build that enables the GC heap check. */
 #if defined(NOCT_USE_GC_CHECK)
 #define CHECK_HEAP(env, when)							\
@@ -153,6 +162,9 @@ static struct rt_packed *rt_gc_alloc_packed_tenure(struct rt_env *env, int type,
 static bool rt_gc_young_gc(struct rt_env *env);
 static bool rt_gc_young_gc_fits(struct rt_env *env, bool measured);
 static bool rt_gc_young_gc_body(struct rt_env *env);
+static void rt_gc_remember(struct rt_env *env, struct rt_gc_object *obj);
+static bool rt_gc_has_young_reference(struct rt_gc_object *obj);
+static void rt_gc_scan_container(struct rt_env *env, struct rt_gc_object *obj);
 static bool rt_gc_work_push(struct rt_env *env, struct rt_gc_object **slot);
 static void rt_gc_young_work_push(struct rt_env *env, struct rt_gc_object **slot);
 static void rt_gc_young_rescan(struct rt_env *env);
@@ -773,15 +785,9 @@ rt_gc_array_write_barrier(
 	 * reference to a nursery or graduate object.
 	 */
 	if (arr->head.region == RT_GC_REGION_TENURE &&
-	    IS_REF_VAL(val) &&
-	    IS_YOUNG_OBJ(val->val.obj)) {
+	    IS_YOUNG_REF_VAL(val)) {
 		HEAP_LOCK(env);
-
-		if (!arr->head.rem_flg) {
-			arr->head.rem_flg = true;
-			INSERT_TO_LIST(&arr->head, env->vm->gc.remember_set, rem_prev, rem_next);
-		}
-
+		rt_gc_remember(env, &arr->head);
 		HEAP_UNLOCK(env);
 	}
 }
@@ -800,15 +806,31 @@ rt_gc_dict_write_barrier(
 	 * a reference to a nursery or graduate object.
 	 */
 	if (dict->head.region == RT_GC_REGION_TENURE &&
-	    IS_REF_VAL(val) &&
-	    IS_YOUNG_OBJ(val->val.obj)) {
+	    IS_YOUNG_REF_VAL(val)) {
 		HEAP_LOCK(env);
+		rt_gc_remember(env, &dict->head);
+		HEAP_UNLOCK(env);
+	}
+}
 
-		if (!dict->head.rem_flg) {
-			dict->head.rem_flg = true;
-			INSERT_TO_LIST(&dict->head, env->vm->gc.remember_set, rem_prev, rem_next);
-		}
-
+/*
+ * Records a superseded container in the remember set when its new generation
+ * is a young object.
+ */
+void
+rt_gc_newer_write_barrier(
+	struct rt_env *env,
+	struct rt_gc_object *older,
+	struct rt_gc_object *newer)
+{
+	/*
+	 * A tenure slot may still refer to the older generation, so the link
+	 * is a reference like an element.
+	 */
+	if (older->region == RT_GC_REGION_TENURE &&
+	    IS_YOUNG_OBJ(newer)) {
+		HEAP_LOCK(env);
+		rt_gc_remember(env, older);
 		HEAP_UNLOCK(env);
 	}
 }
@@ -1856,19 +1878,15 @@ rt_gc_young_gc_body(
 {
 	struct rt_gc_object *obj;
 	struct rt_gc_object *next;
-	struct rt_gc_object *o;
 	struct rt_frame *frame;
 	struct gc_finalize_entry *finalize_table;
 	struct rt_env *e;
-	struct rt_array *arr;
 	struct rt_dict *dict;
 	struct rt_packed *packed;
 	uint32_t i;
 	int sp;
 	uint32_t finalize_size;
 	uint32_t finalize_count;
-	bool has_cross_gen_ref;
-	bool has_newer;
 	struct rt_gc_object *tenure_mark;
 	struct rt_gc_object ***work;
 
@@ -1984,17 +2002,14 @@ rt_gc_young_gc_body(
 			rt_gc_copy_young_object(env, &env->vm->pinned[i]->val.obj);
 	}
 
-	/* Scans all objects in the remember set. */
+	/*
+	 * Scans the objects in the remember set.  An object that is promoted
+	 * meanwhile goes to the head of the list, and needs no scan.
+	 */
 	obj = env->vm->gc.remember_set;
 	while (obj != NULL) {
-		/*
-		 * Save the next link first: the copy call below may
-		 * replace "o" with the newest structural generation,
-		 * whose rem_next is not a valid list link.
-		 */
 		next = obj->rem_next;
-		o = obj;
-		rt_gc_copy_young_object(env, &o);
+		rt_gc_scan_container(env, obj);
 
 		obj = next;
 	}
@@ -2007,106 +2022,13 @@ rt_gc_young_gc_body(
 	for (obj = env->vm->gc.tenure_list; obj != tenure_mark; obj = obj->next)
 		rt_gc_note_promoted_cross_refs(env, obj);
 
-	/*
-	 * For each remember set object, update the addresses of the
-	 * inner elements using the forwarding pointer technique.
-	 *
-	 * An object that has a newer structural generation is
-	 * skipped: its own slots are stale (the live data is in the
-	 * newest generation), so they must not be dereferenced.
-	 */
-	obj = env->vm->gc.remember_set;
-	while (obj != NULL) {
-		if (obj->type == RT_GC_TYPE_ARRAY) {
-			arr = (struct rt_array *)obj;
-			if (arr->newer != NULL) {
-				obj = obj->rem_next;
-				continue;
-			}
-
-			for (i = 0; i < arr->size; i++) {
-				if (IS_REF_VAL(&arr->table[i]) &&
-				    IS_YOUNG_OBJ(arr->table[i].val.obj) &&
-				    arr->table[i].val.obj->forward != NULL) {
-					arr->table[i].val.obj = arr->table[i].val.obj->forward;
-				}
-			}
-		} else {
-			dict = (struct rt_dict *)obj;
-			if (dict->newer != NULL) {
-				obj = obj->rem_next;
-				continue;
-			}
-
-			for (i = 0; i < dict->alloc_size; i++) {
-				if (dict->key[i].type != NOCT_VALUE_STRING)
-					continue;
-
-				if (IS_YOUNG_OBJ(dict->key[i].val.obj) &&
-				    dict->key[i].val.obj->forward != NULL) {
-					dict->key[i].val.obj = dict->key[i].val.obj->forward;
-				}
-
-				if (IS_REF_VAL(&dict->value[i]) &&
-				    IS_YOUNG_OBJ(dict->value[i].val.obj) &&
-				    dict->value[i].val.obj->forward != NULL) {
-					dict->value[i].val.obj = dict->value[i].val.obj->forward;
-				}
-			}
-		}
-
-		obj = obj->rem_next;
-	}
-
-	/*
-	 * Prunes remember-set entries that no longer hold cross-generation
-	 * references or have been superseded by a newer generation.
-	 */
+	/* Prunes the entries that no longer hold a young reference. */
 	obj = env->vm->gc.remember_set;
 	while (obj != NULL) {
 		/* Saves the next link because UNLINK_FROM_LIST clears rem_next. */
 		next = obj->rem_next;
 
-		has_cross_gen_ref = false;
-		has_newer = false;
-		if (obj->type == RT_GC_TYPE_ARRAY) {
-			arr = (struct rt_array *)obj;
-			if (arr->newer != NULL) {
-				has_newer = true;
-			} else {
-				for (i = 0; i < arr->size; i++) {
-					if (IS_REF_VAL(&arr->table[i]) &&
-					    IS_YOUNG_OBJ(arr->table[i].val.obj)) {
-						has_cross_gen_ref = true;
-						break;
-					}
-				}
-			}
-		} else {
-			dict = (struct rt_dict *)obj;
-			if (dict->newer != NULL) {
-				has_newer = true;
-			} else {
-				for (i = 0; i < dict->alloc_size; i++) {
-					if (dict->key[i].type != NOCT_VALUE_STRING)
-						continue;
-
-					if (IS_YOUNG_OBJ(dict->key[i].val.obj)) {
-						has_cross_gen_ref = true;
-						break;
-					}
-
-					if (IS_REF_VAL(&dict->value[i]) &&
-					    IS_YOUNG_OBJ(dict->value[i].val.obj)) {
-						has_cross_gen_ref = true;
-						break;
-					}
-				}
-			}
-		}
-
-		/* Unlinks entries with no remaining young references. */
-		if (has_newer || !has_cross_gen_ref) {
+		if (!rt_gc_has_young_reference(obj)) {
 			obj->rem_flg = false;
 			UNLINK_FROM_LIST(obj, env->vm->gc.remember_set, rem_prev, rem_next);
 		}
@@ -2170,6 +2092,123 @@ rt_gc_young_gc_body(
 
 	/* Succeeded: the nursery is empty and the semi-spaces are flipped. */
 	return true;
+}
+
+/*
+ * Adds a tenure object to the remember set.  The caller holds the heap lock
+ * or has stopped all threads.
+ */
+static void
+rt_gc_remember(
+	struct rt_env *env,
+	struct rt_gc_object *obj)
+{
+	assert(obj->region == RT_GC_REGION_TENURE);
+
+	/* Skips an object that is already listed. */
+	if (obj->rem_flg)
+		return;
+
+	obj->rem_flg = true;
+	INSERT_TO_LIST(obj, env->vm->gc.remember_set, rem_prev, rem_next);
+}
+
+/* Tells whether a container refers to a young object. */
+static bool
+rt_gc_has_young_reference(
+	struct rt_gc_object *obj)
+{
+	struct rt_array *arr;
+	struct rt_dict *dict;
+	size_t i;
+
+	/*
+	 * Looks only at the link of a superseded generation, because its
+	 * slots are stale.
+	 */
+	if (obj->type == RT_GC_TYPE_ARRAY) {
+		arr = (struct rt_array *)obj;
+		if (arr->newer != NULL)
+			return IS_YOUNG_OBJ(&arr->newer->head);
+
+		/* Looks for a young element. */
+		for (i = 0; i < arr->size; i++) {
+			if (IS_YOUNG_REF_VAL(&arr->table[i]))
+				return true;
+		}
+	} else if (obj->type == RT_GC_TYPE_DICT) {
+		dict = (struct rt_dict *)obj;
+		if (dict->newer != NULL)
+			return IS_YOUNG_OBJ(&dict->newer->head);
+
+		/* Looks for a young key or value. */
+		for (i = 0; i < dict->alloc_size; i++) {
+			if (dict->key[i].type != NOCT_VALUE_STRING)
+				continue;
+			if (IS_YOUNG_REF_VAL(&dict->key[i]))
+				return true;
+			if (IS_YOUNG_REF_VAL(&dict->value[i]))
+				return true;
+		}
+	}
+
+	/* Reports that no reference is young. */
+	return false;
+}
+
+/*
+ * Evacuates the young objects that a container refers to.
+ *
+ * Each slot is given to the trace as a root, and the worklist never drops a
+ * root.
+ */
+static void
+rt_gc_scan_container(
+	struct rt_env *env,
+	struct rt_gc_object *obj)
+{
+	struct rt_gc_object *newer;
+	struct rt_array *arr;
+	struct rt_dict *dict;
+	size_t i;
+
+	/*
+	 * Scans only the link of a superseded generation, because its slots
+	 * are stale.  The link then refers to the newest generation.
+	 */
+	if (obj->type == RT_GC_TYPE_ARRAY) {
+		arr = (struct rt_array *)obj;
+		if (arr->newer != NULL) {
+			newer = &arr->newer->head;
+			rt_gc_copy_young_object(env, &newer);
+			arr->newer = (struct rt_array *)newer;
+			return;
+		}
+
+		/* Scans every element. */
+		for (i = 0; i < arr->size; i++) {
+			if (IS_REF_VAL(&arr->table[i]))
+				rt_gc_copy_young_object(env, &arr->table[i].val.obj);
+		}
+	} else if (obj->type == RT_GC_TYPE_DICT) {
+		dict = (struct rt_dict *)obj;
+		if (dict->newer != NULL) {
+			newer = &dict->newer->head;
+			rt_gc_copy_young_object(env, &newer);
+			dict->newer = (struct rt_dict *)newer;
+			return;
+		}
+
+		/* Scans every used slot. */
+		for (i = 0; i < dict->alloc_size; i++) {
+			if (dict->key[i].type != NOCT_VALUE_STRING)
+				continue;
+
+			rt_gc_copy_young_object(env, &dict->key[i].val.obj);
+			if (IS_REF_VAL(&dict->value[i]))
+				rt_gc_copy_young_object(env, &dict->value[i].val.obj);
+		}
+	}
 }
 
 /* Pushes a slot onto the traversal worklist. */
@@ -2253,9 +2292,6 @@ rt_gc_young_rescan(
 	struct rt_env *env)
 {
 	struct rt_gc_object *obj;
-	struct rt_array *arr;
-	struct rt_dict *dict;
-	uint32_t i;
 	int pass;
 
 	/* Starts a round, which may drop slots again. */
@@ -2266,34 +2302,8 @@ rt_gc_young_rescan(
 		obj = pass == 0 ? env->vm->gc.graduate_new_list : env->vm->gc.tenure_list;
 		for (; obj != NULL; obj = obj->next) {
 			/* Skips the objects that this collection has not reached. */
-			if (!obj->is_marked)
-				continue;
-
-			/* Revisits the slots of the newest generation of a container. */
-			if (obj->type == RT_GC_TYPE_ARRAY) {
-				arr = (struct rt_array *)obj;
-				if (arr->newer != NULL)
-					continue;
-
-				for (i = 0; i < arr->size; i++) {
-					if (IS_REF_VAL(&arr->table[i]))
-						rt_gc_copy_young_object(env, &arr->table[i].val.obj);
-				}
-			} else if (obj->type == RT_GC_TYPE_DICT) {
-				dict = (struct rt_dict *)obj;
-				if (dict->newer != NULL)
-					continue;
-
-				for (i = 0; i < dict->alloc_size; i++) {
-					if (dict->key[i].type != NOCT_VALUE_STRING)
-						continue;
-
-					rt_gc_copy_young_object(env, &dict->key[i].val.obj);
-
-					if (IS_REF_VAL(&dict->value[i]))
-						rt_gc_copy_young_object(env, &dict->value[i].val.obj);
-				}
-			}
+			if (obj->is_marked)
+				rt_gc_scan_container(env, obj);
 		}
 	}
 }

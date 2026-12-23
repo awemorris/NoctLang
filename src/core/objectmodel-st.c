@@ -1125,6 +1125,9 @@ expand_array(
 	/* Links the new array generation onto the forwarding chain. */
 	arr->newer = new_arr;
 
+	/* Records the link from an old generation in tenure to a young one. */
+	rt_gc_newer_write_barrier(env, &arr->head, &new_arr->head);
+
 	/* Succeeded. */
 	return true;
 }
@@ -1200,6 +1203,9 @@ expand_dict(
 	dict->newer = new_dict;
 	dict->native_pointer = NULL;
 	dict->native_finalizer = NULL;
+
+	/* Records the link from an old generation in tenure to a young one. */
+	rt_gc_newer_write_barrier(env, &dict->head, &new_dict->head);
 
 	/* Succeeded. */
 	return true;
