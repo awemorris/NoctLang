@@ -132,6 +132,7 @@ if [ "$threads" -eq 1 ]; then
     echo '(Threads: interpreter, JIT, JIT + -O2)'
     run_threads 06-threads 3000
     run_threads 10-threads-resize 20000
+    run_threads 11-threads-copy 2000
 fi
 
 # A handle that is not finalized keeps its file open.  The limit holds only
