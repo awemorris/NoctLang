@@ -1148,6 +1148,28 @@ rt_gc_alloc_string_tenure(
 			HEAP_UNLOCK(env);
 
 			/*
+			 * Retry -- but never by running another
+			 * collection from inside one. The young GC's
+			 * promote path lands here when the tenure
+			 * region is full, and an old GC or a
+			 * compaction started at that point clears the
+			 * is_marked/forward bookkeeping the young
+			 * collection is standing on: objects lose
+			 * their marks mid-copy, get evacuated twice,
+			 * and the diverged copies leave slots
+			 * pointing at memory the young GC then
+			 * wipes. When nested, fail the allocation
+			 * instead; the caller demotes the promotion
+			 * to a graduate copy. This comes before
+			 * saving "data", so that a collection never
+			 * calls malloc here.
+			 */
+			if (env->vm->gc_in_progress_counter > 0) {
+				noct_free(saved);
+				return NULL;
+			}
+
+			/*
 			 * "data" may point into the heap we are about
 			 * to collect or compact, so save it before
 			 * doing so.
@@ -1161,26 +1183,6 @@ rt_gc_alloc_string_tenure(
 
 				memcpy(saved, data, len);
 				data = saved;
-			}
-
-			/*
-			 * Retry -- but never by running another
-			 * collection from inside one. The young GC's
-			 * promote path lands here when the tenure
-			 * region is full, and an old GC or a
-			 * compaction started at that point clears the
-			 * is_marked/forward bookkeeping the young
-			 * collection is standing on: objects lose
-			 * their marks mid-copy, get evacuated twice,
-			 * and the diverged copies leave slots
-			 * pointing at memory the young GC then
-			 * wipes. When nested, fail the allocation
-			 * instead; the caller demotes the promotion
-			 * to a graduate copy.
-			 */
-			if (env->vm->gc_in_progress_counter > 0) {
-				noct_free(saved);
-				return NULL;
 			}
 
 			/* Reclaims old objects or compacts before retrying. */
