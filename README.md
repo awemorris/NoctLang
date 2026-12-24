@@ -310,6 +310,12 @@ noct --compile --app --path=lib:vendor application.nap main.noct
 A `.nap` application does not need source files, sidecar `.nbc` files, or a
 module resolver at run time.
 
+A `.nbc` file, and the C or Emacs Lisp translation of a source, carry the
+source path as it was given in the names they define, in hexadecimal in the
+names of `static` declarations.  Build what you distribute from a relative
+path, or package it as a `.nap` application, which replaces an absolute path
+or a path with `..`.
+
 Source and `.nbc` files can load a module from the current directory or a
 colon-separated search path.  In each directory, `framework.noct` is preferred
 over `framework.nct`, which is preferred over `framework.nbc`:

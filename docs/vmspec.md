@@ -231,6 +231,12 @@ The bytecode compiler writes version 1.1.  The reader also accepts legacy
 declaring zero requirements.  This is read-only compatibility: new `.nb`
 files are neither generated nor found by the CLI module resolver.
 
+The `Source` lines and the link names of a `.nbc` file (`$init.`, `$anon.` and
+`$static.` names, the last in hexadecimal) carry the source path as it was
+given to the compiler, and so does a translation of the source to C or Emacs
+Lisp.  Build what you distribute from a relative path, or package it as a
+`.nap` application, which replaces an absolute path or a path with `..`.
+
 ## 3.2 `Noct App 1.0`
 
 A `.nap` is a self-contained CPU application container.  On disk it normally
