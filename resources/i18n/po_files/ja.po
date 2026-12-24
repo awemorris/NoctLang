@@ -402,6 +402,9 @@ msgstr "アクティブな Vulkan バッファにストレージがありませ�
 msgid "An inactive Vulkan buffer requested a transfer."
 msgstr "非アクティブな Vulkan バッファが転送を要求しました。"
 
+msgid "Anonymous function name is too long."
+msgstr "無名関数の名前が長すぎます。"
+
 msgid "Application container cannot be used as a module: %s"
 msgstr "アプリケーションコンテナをモジュールとして使用できません: %s"
 
@@ -872,6 +875,9 @@ msgstr "エラー: バイト %lu に無効なアプリケーションがあり�
 
 msgid "Error: Invalid application source name.\n"
 msgstr "エラー: アプリケーションのソース名が無効です。\n"
+
+msgid "Error: Invalid bytecode function name.\n"
+msgstr "エラー: バイトコードの関数名が無効です。\n"
 
 msgid "Error: Invalid bytecode source name.\n"
 msgstr "エラー: バイトコードのソース名が無効です。\n"

@@ -1594,6 +1594,18 @@ zh:非活动的 Vulkan 缓冲区请求了传输。
 tw:非作用中的 Vulkan 緩衝區要求傳輸。
 ja:非アクティブな Vulkan バッファが転送を要求しました。
 ---
+ID:Anonymous function name is too long.
+en:Anonymous function name is too long.
+es:El nombre de la función anónima es demasiado largo.
+fr:Le nom de la fonction anonyme est trop long.
+de:Der Name der anonymen Funktion ist zu lang.
+it:Il nome della funzione anonima è troppo lungo.
+el:Το όνομα της ανώνυμης συνάρτησης είναι πολύ μεγάλο.
+ru:Имя анонимной функции слишком длинное.
+zh:匿名函数名过长。
+tw:匿名函式名稱過長。
+ja:無名関数の名前が長すぎます。
+---
 ID:Application container cannot be used as a module: %s
 en:Application container cannot be used as a module: %s
 es:El contenedor de la aplicación no puede usarse como módulo: %s
@@ -3477,6 +3489,18 @@ ru:Ошибка: недопустимое имя источника прилож
 zh:错误：应用程序源名称无效。\n
 tw:錯誤：應用程式來源名稱無效。\n
 ja:エラー: アプリケーションのソース名が無効です。\n
+---
+ID:Error: Invalid bytecode function name.\n
+en:Error: Invalid bytecode function name.\n
+es:Error: Nombre de función de bytecode no válido.\n
+fr:Erreur : nom de fonction de bytecode non valide.\n
+de:Fehler: Ungültiger Bytecode-Funktionsname.\n
+it:Errore: nome di funzione del bytecode non valido.\n
+el:Σφάλμα: μη έγκυρο όνομα συνάρτησης bytecode.\n
+ru:Ошибка: недопустимое имя функции байт-кода.\n
+zh:错误：字节码函数名无效。\n
+tw:錯誤：位元組碼函式名稱無效。\n
+ja:エラー: バイトコードの関数名が無効です。\n
 ---
 ID:Error: Invalid bytecode source name.\n
 en:Error: Invalid bytecode source name.\n

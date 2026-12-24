@@ -218,6 +218,56 @@ printf '2\n3\n2\n' > "$APP_PATH/shared.expected"
 check_shared_app relative
 check_shared_app absolute
 
+# A link name that does not fit in one metadata line of the bytecode is an
+# error with a message, and the longest name that fits still works.
+mkdir "$TMP/long"
+
+# Prints a relative source path of exactly the given length.
+long_path() {
+	path=
+	segment=$(printf '%0100d' 0)
+	while [ $((${#path} + 101)) -lt $(($1 - 100)) ]; do
+		path=$path$segment/
+	done
+	printf "%s%0$(($1 - ${#path} - 5))d.noct" "$path" 0
+}
+
+# Writes a program to a new path of the given length and remembers the path.
+write_long() {
+	long=$(long_path "$1")
+	mkdir -p "$(dirname -- "$long")"
+	printf '%s\n' "$2" > "$long"
+}
+
+expect_compile_error() {
+	if "$NOCT" --compile "$long" > error.log 2>&1; then
+		echo "a too long name was compiled: $1" >&2
+		exit 1
+	fi
+	grep -F "$1" error.log >/dev/null
+	test ! -e "${long%.noct}.nbc"
+}
+
+(
+	cd "$TMP/long"
+
+	# "$static.<hex of path>.<hex of name>" is 1023 bytes at 506.
+	static='static func f() { return 1; } func main() { print(f()); }'
+	write_long 506 "$static"
+	"$NOCT" --compile "$long"
+	test "$("$NOCT" "${long%.noct}.nbc")" = 1
+	write_long 507 "$static"
+	expect_compile_error 'Invalid bytecode function name.'
+
+	# "$anon.<path>.<number>" is 1023 bytes at 1015.
+	anonymous='func main() { var f = (x) => { return x + 1; }; var g = (x) => { return x + 2; }; print(f(1) * 10 + g(1)); }'
+	write_long 1015 "$anonymous"
+	"$NOCT" --compile "$long"
+	test "$("$NOCT" "${long%.noct}.nbc")" = 23
+	write_long 1016 "$anonymous"
+	expect_compile_error 'Anonymous function name is too long.'
+)
+
 # Compile mode must recognize and explicitly reject accelerator selection.
 if "$NOCT" --compile --gpu "$TMP/require/main.noct" \
 	> "$TMP/gpu.log" 2>&1; then

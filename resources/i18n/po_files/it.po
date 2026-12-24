@@ -402,6 +402,9 @@ msgstr "Un buffer Vulkan attivo non ha archiviazione."
 msgid "An inactive Vulkan buffer requested a transfer."
 msgstr "Un buffer Vulkan inattivo ha richiesto un trasferimento."
 
+msgid "Anonymous function name is too long."
+msgstr "Il nome della funzione anonima è troppo lungo."
+
 msgid "Application container cannot be used as a module: %s"
 msgstr "Il contenitore dell'applicazione non può essere usato come modulo: %s"
 
@@ -872,6 +875,9 @@ msgstr "Errore: applicazione non valida al byte %lu: %s\n"
 
 msgid "Error: Invalid application source name.\n"
 msgstr "Errore: nome sorgente dell’applicazione non valido.\n"
+
+msgid "Error: Invalid bytecode function name.\n"
+msgstr "Errore: nome di funzione del bytecode non valido.\n"
 
 msgid "Error: Invalid bytecode source name.\n"
 msgstr "Errore: nome sorgente del bytecode non valido.\n"

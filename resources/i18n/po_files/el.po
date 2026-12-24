@@ -402,6 +402,9 @@ msgstr "Μια ενεργή ενδιάμεση μνήμη Vulkan δεν έχει
 msgid "An inactive Vulkan buffer requested a transfer."
 msgstr "Μια ανενεργή ενδιάμεση μνήμη Vulkan ζήτησε μεταφορά."
 
+msgid "Anonymous function name is too long."
+msgstr "Το όνομα της ανώνυμης συνάρτησης είναι πολύ μεγάλο."
+
 msgid "Application container cannot be used as a module: %s"
 msgstr "Ο περιέκτης της εφαρμογής δεν μπορεί να χρησιμοποιηθεί ως μονάδα: %s"
 
@@ -872,6 +875,9 @@ msgstr "Σφάλμα: Μη έγκυρη εφαρμογή στο byte %lu: %s\n"
 
 msgid "Error: Invalid application source name.\n"
 msgstr "Σφάλμα: Μη έγκυρο όνομα πηγής εφαρμογής.\n"
+
+msgid "Error: Invalid bytecode function name.\n"
+msgstr "Σφάλμα: μη έγκυρο όνομα συνάρτησης bytecode.\n"
 
 msgid "Error: Invalid bytecode source name.\n"
 msgstr "Σφάλμα: Μη έγκυρο όνομα πηγής bytecode.\n"

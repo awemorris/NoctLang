@@ -402,6 +402,9 @@ msgstr "Un tampon Vulkan actif n’a pas de stockage."
 msgid "An inactive Vulkan buffer requested a transfer."
 msgstr "Un tampon Vulkan inactif a demandé un transfert."
 
+msgid "Anonymous function name is too long."
+msgstr "Le nom de la fonction anonyme est trop long."
+
 msgid "Application container cannot be used as a module: %s"
 msgstr "Le conteneur de l’application ne peut pas être utilisé comme module : %s"
 
@@ -872,6 +875,9 @@ msgstr "Erreur : application non valide à l’octet %lu : %s\n"
 
 msgid "Error: Invalid application source name.\n"
 msgstr "Erreur : nom de source d’application non valide.\n"
+
+msgid "Error: Invalid bytecode function name.\n"
+msgstr "Erreur : nom de fonction de bytecode non valide.\n"
 
 msgid "Error: Invalid bytecode source name.\n"
 msgstr "Erreur : nom de source de bytecode non valide.\n"

@@ -3356,6 +3356,31 @@ noct_gettext(
 		return "An inactive Vulkan buffer requested a transfer.";
 	}
 
+	/* Matches message "Anonymous function name is too long.". */
+	if (strcmp(msg, "Anonymous function name is too long.") == 0) {
+		if (strncmp(lang_code, "en", 2) == 0)
+			return "Anonymous function name is too long.";
+		if (strncmp(lang_code, "es", 2) == 0)
+			return "El nombre de la función anónima es demasiado largo.";
+		if (strncmp(lang_code, "fr", 2) == 0)
+			return "Le nom de la fonction anonyme est trop long.";
+		if (strncmp(lang_code, "de", 2) == 0)
+			return "Der Name der anonymen Funktion ist zu lang.";
+		if (strncmp(lang_code, "it", 2) == 0)
+			return "Il nome della funzione anonima è troppo lungo.";
+		if (strncmp(lang_code, "el", 2) == 0)
+			return "Το όνομα της ανώνυμης συνάρτησης είναι πολύ μεγάλο.";
+		if (strncmp(lang_code, "ru", 2) == 0)
+			return "Имя анонимной функции слишком длинное.";
+		if (strncmp(lang_code, "zh", 2) == 0)
+			return "匿名函数名过长。";
+		if (strncmp(lang_code, "tw", 2) == 0)
+			return "匿名函式名稱過長。";
+		if (strncmp(lang_code, "ja", 2) == 0)
+			return "無名関数の名前が長すぎます。";
+		return "Anonymous function name is too long.";
+	}
+
 	/* Matches message "Application container cannot be used as a module: %s". */
 	if (strcmp(msg, "Application container cannot be used as a module: %s") == 0) {
 		if (strncmp(lang_code, "en", 2) == 0)
@@ -7279,6 +7304,31 @@ noct_gettext(
 		if (strncmp(lang_code, "ja", 2) == 0)
 			return "エラー: アプリケーションのソース名が無効です。\n";
 		return "Error: Invalid application source name.\n";
+	}
+
+	/* Matches message "Error: Invalid bytecode function name.\n". */
+	if (strcmp(msg, "Error: Invalid bytecode function name.\n") == 0) {
+		if (strncmp(lang_code, "en", 2) == 0)
+			return "Error: Invalid bytecode function name.\n";
+		if (strncmp(lang_code, "es", 2) == 0)
+			return "Error: Nombre de función de bytecode no válido.\n";
+		if (strncmp(lang_code, "fr", 2) == 0)
+			return "Erreur : nom de fonction de bytecode non valide.\n";
+		if (strncmp(lang_code, "de", 2) == 0)
+			return "Fehler: Ungültiger Bytecode-Funktionsname.\n";
+		if (strncmp(lang_code, "it", 2) == 0)
+			return "Errore: nome di funzione del bytecode non valido.\n";
+		if (strncmp(lang_code, "el", 2) == 0)
+			return "Σφάλμα: μη έγκυρο όνομα συνάρτησης bytecode.\n";
+		if (strncmp(lang_code, "ru", 2) == 0)
+			return "Ошибка: недопустимое имя функции байт-кода.\n";
+		if (strncmp(lang_code, "zh", 2) == 0)
+			return "错误：字节码函数名无效。\n";
+		if (strncmp(lang_code, "tw", 2) == 0)
+			return "錯誤：位元組碼函式名稱無效。\n";
+		if (strncmp(lang_code, "ja", 2) == 0)
+			return "エラー: バイトコードの関数名が無効です。\n";
+		return "Error: Invalid bytecode function name.\n";
 	}
 
 	/* Matches message "Error: Invalid bytecode source name.\n". */
