@@ -899,6 +899,7 @@ if (Global.hasVariable("globalVar1")
 
 Executes a young GC.  It may run an old GC first, when the old region is
 nearly full or holds many outdated copies of resized arrays and dictionaries.
+It does nothing when the live young objects do not fit in the old region.
 
 ```
 GC.youngGC();

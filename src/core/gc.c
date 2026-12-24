@@ -105,6 +105,17 @@
 #define SUPERSEDED_WORK_MIN	65536
 #endif
 
+/*
+ * Number of slots that the worklist of the young collection may hold.  A
+ * checking build uses a small one, so that every test runs the path for a
+ * worklist that cannot grow.
+ */
+#if defined(NOCT_USE_GC_CHECK)
+#define YOUNG_WORK_MAX		64
+#else
+#define YOUNG_WORK_MAX		(SIZE_MAX / 2 / sizeof(struct rt_gc_object **))
+#endif
+
 /* Checks the heap in a build that enables the GC heap check. */
 #if defined(NOCT_USE_GC_CHECK)
 #define CHECK_HEAP(env, when)							\
@@ -363,8 +374,9 @@ rt_gc_alloc_string(
 
 				if (!rt_gc_young_gc(env)) {
 					/*
-					 * The young collection was skipped; go
-					 * straight to the tenure fallback.
+					 * The young collection was skipped, so
+					 * the nursery is still full.  Goes to
+					 * the tenure region.
 					 */
 					retry = 1;
 				}
@@ -490,8 +502,9 @@ rt_gc_alloc_array(
 			if (retry == 0) {
 				if (!rt_gc_young_gc(env)) {
 					/*
-					 * The young collection was skipped; go
-					 * straight to the tenure fallback.
+					 * The young collection was skipped, so
+					 * the nursery is still full.  Goes to
+					 * the tenure region.
 					 */
 					retry = 1;
 				}
@@ -598,8 +611,9 @@ rt_gc_alloc_dict(
 			if (retry == 0) {
 				if (!rt_gc_young_gc(env)) {
 					/*
-					 * The young collection was skipped; go
-					 * straight to the tenure fallback.
+					 * The young collection was skipped, so
+					 * the nursery is still full.  Goes to
+					 * the tenure region.
 					 */
 					retry = 1;
 				}
@@ -728,8 +742,9 @@ rt_gc_alloc_packed(
 			if (retry == 0) {
 				if (!rt_gc_young_gc(env)) {
 					/*
-					 * The young collection was skipped; go
-					 * straight to the tenure fallback.
+					 * The young collection was skipped, so
+					 * the nursery is still full.  Goes to
+					 * the tenure region.
 					 */
 					retry = 1;
 				}
@@ -1044,7 +1059,7 @@ static void
 env_gc_cleanup(
 	struct rt_vm *vm)
 {
-	/* Frees the traversal worklists. */
+	/* Frees the traversal worklist. */
 	noct_free(vm->gc.work);
 
 	/* Releases the nursery arena. */
@@ -1942,10 +1957,10 @@ rt_gc_young_gc_fits(
 /*
  * Executes the young generation mark-and-evacuate pass.
  *
- * Returns false only before anything has been changed. Once copying
- * starts, the pass always completes: the caller has checked that every
- * survivor has a destination, and a worklist that cannot grow is
- * handled by rescanning instead of aborting.
+ * Returns false only before the first copy, with the heap as it was.  After
+ * that the pass always reaches its end: the caller has checked that every
+ * survivor has a destination, and the slots that a full worklist drops are
+ * visited again.
  */
 static bool
 rt_gc_young_gc_body(
@@ -1954,16 +1969,16 @@ rt_gc_young_gc_body(
 	struct rt_gc_object *obj;
 	struct rt_gc_object *next;
 	struct rt_frame *frame;
+	struct rt_gc_object *tenure_end;
+	struct rt_gc_object ***work;
 	struct gc_finalize_entry *finalize_table;
 	struct rt_env *e;
 	uint32_t i;
 	int sp;
 	uint32_t finalize_size;
 	uint32_t finalize_count;
-	struct rt_gc_object *tenure_end;
-	struct rt_gc_object ***work;
 
-	/* Ensures the worklist can always take a root slot. */
+	/* Makes sure that the worklist can always take a root slot. */
 	if (env->vm->gc.work_cap == 0) {
 		work = noct_malloc(1024 * sizeof(*work));
 		if (work == NULL)
@@ -1991,10 +2006,7 @@ rt_gc_young_gc_body(
 	finalize_size += rt_gc_clear_young_marks(env->vm->gc.nursery_list);
 	finalize_size += rt_gc_clear_young_marks(env->vm->gc.graduate_list);
 
-	/*
-	 * Allocates the finalizer table before copying starts, so that
-	 * a failed allocation leaves the heap untouched.
-	 */
+	/* Allocates the table of the finalizers before the first copy. */
 	if (finalize_size > 0) {
 		finalize_table = noct_malloc(sizeof(struct gc_finalize_entry) * finalize_size);
 		if (finalize_table == NULL)
@@ -2059,7 +2071,6 @@ rt_gc_young_gc_body(
 	while (obj != NULL) {
 		next = obj->rem_next;
 		rt_gc_scan_container(env, obj);
-
 		obj = next;
 	}
 
@@ -2126,7 +2137,7 @@ rt_gc_young_gc_body(
 
 	noct_free(finalize_table);
 
-	/* Succeeded: the nursery is empty and the semi-spaces are flipped. */
+	/* Succeeded: every reachable young object was evacuated. */
 	return true;
 }
 
@@ -2422,13 +2433,11 @@ rt_gc_work_push(
 }
 
 /*
- * Pushes a slot onto the young collection's worklist.
+ * Pushes a slot onto the worklist of the young collection.
  *
- * When the worklist cannot grow, the slot is dropped and work_overflow
- * is set; the collection then rescans the containers it has reached.
- * No out-of-memory error is raised: the collection itself still
- * completes, and the error would land on whichever thread happened to
- * run it.
+ * A slot is dropped when the worklist cannot grow, and the collection scans
+ * its copies again.  That is not an out-of-memory error, because the
+ * collection still reaches its end.
  */
 static void
 rt_gc_young_work_push(
@@ -2440,6 +2449,12 @@ rt_gc_young_work_push(
 	struct rt_gc_object ***w;
 
 	gc = &env->vm->gc;
+
+	/* Drops the slot when the worklist may not grow any more. */
+	if (gc->work_top >= YOUNG_WORK_MAX) {
+		gc->work_overflow = true;
+		return;
+	}
 
 	/* Grows the worklist buffer when it reaches capacity. */
 	if (gc->work_top == gc->work_cap) {
@@ -3048,12 +3063,7 @@ rt_gc_old_gc(
 	om_leave_gc(env);
 }
 
-/*
- * Executes the old generation mark-and-sweep pass.
- *
- * Returns true when the mark and the sweep completed, and false when
- * the mark stopped early and nothing was freed.
- */
+/* Executes the old generation mark-and-sweep pass. */
 static bool
 rt_gc_old_gc_body(
 	struct rt_env *env)
@@ -3171,10 +3181,10 @@ rt_gc_old_gc_body(
 
 	env->vm->gc.tenure_live_count = live_count;
 
-	/* Tenure space may have been freed, so young collections may resume. */
+	/* Lets the young collections try again, as there may be room now. */
 	env->vm->gc.young_gc_deferred = false;
 
-	/* Succeeded: the tenure region is swept. */
+	/* Succeeded: every unreachable tenure object was freed. */
 	return true;
 }
 

@@ -22,6 +22,9 @@
  * - Tenure Region:
  *   For long-lived, or large objects. Collected using Mark-Sweep GC,
  *   and compacted using Slide Compaction.
+ *   A young collection starts only when all of its survivors fit here and in
+ *   the graduate region.  Otherwise it is skipped, and new objects are
+ *   allocated here until an old collection makes room.
  *
  * - Remember Set:
  *   Tracks tenure-region arrays or dictionaries that reference
@@ -164,15 +167,14 @@ struct rt_gc_info {
 	size_t work_top;
 
 	/*
-	 * Set when a young collection could not grow the worklist and
-	 * dropped a slot; the collection rescans the reached containers.
+	 * Set when the worklist of the current young collection could not
+	 * grow and dropped a slot.  The collection scans its copies again.
 	 */
 	bool work_overflow;
 
 	/*
-	 * Set when the survivors of the young generation do not fit in
-	 * the free space; young collections are skipped until an old
-	 * collection completes.
+	 * Set when the live young objects do not fit in the free space.  The
+	 * young collections are skipped until an old collection completes.
 	 */
 	bool young_gc_deferred;
 

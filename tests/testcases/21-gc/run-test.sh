@@ -2,6 +2,10 @@
 
 set -eu
 
+# The error message below is the English one.
+LC_ALL=C
+export LC_ALL
+
 suite_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$suite_dir/../../.." && pwd)
 build_dir=${1:-"$root/build-static"}
@@ -43,10 +47,17 @@ fi
 small_heap='--gc-nursery-size=65536 --gc-graduate-size=8192'
 small_heap="$small_heap --gc-lop-threshold=4096 --gc-tenure-size=16777216"
 
+# Heaps whose tenure region the live objects nearly fill.
+full_heap='--gc-nursery-size=262144 --gc-graduate-size=65536'
+full_heap="$full_heap --gc-tenure-size=1114112"
+full_graph_heap='--gc-nursery-size=65536 --gc-graduate-size=8192'
+full_graph_heap="$full_graph_heap --gc-lop-threshold=4096"
+
 cd "$suite_dir"
 
-# Runs one program with both heaps against its golden output.  The first
-# argument names the run, and the second one the log and the outputs.
+# Runs one program with both heaps, or with those in $heaps, against its golden
+# output.  The first argument names the run, and the second one the log and the
+# outputs.
 run_case()
 {
     run=$1
@@ -54,11 +65,12 @@ run_case()
     program=$3
     expected=$4
     shift 4
-    for heap in default small; do
-        heap_options=
-        if [ "$heap" = small ]; then
-            heap_options=$small_heap
-        fi
+    for heap in ${heaps:-default small}; do
+        case "$heap" in
+        default) heap_options= ;;
+        small)   heap_options=$small_heap ;;
+        full)    heap_options=$full_heap ;;
+        esac
         out="$work/$name-$run-$heap"
         echo "$name ($heap heap)"
         # shellcheck disable=SC2086
@@ -69,6 +81,37 @@ run_case()
             return 1
         fi
         diff "$expected" "$out.out"
+    done
+}
+
+# Runs the random programs with tenure regions around the size that they need.
+# A run may end with the golden output or with an out-of-memory error.  Any
+# other end means that a collection ran out of space halfway.
+run_full_graphs()
+{
+    run=$1
+    shift
+    for seed in 1 2 3 4; do
+        echo "05-graph-$seed (full heaps)"
+        for size in 688128 786432 983040 1015808 1048576 1114112; do
+            out="$work/05-graph-$seed-$run-$size"
+            status=0
+            # shellcheck disable=SC2086
+            $limit "$NOCT" "$@" $full_graph_heap --gc-tenure-size=$size \
+                "$work/05-graph-$seed.noct" \
+                > "$out.out" 2> "$out.err" || status=$?
+            if [ "$status" -eq 0 ] &&
+               cmp -s "05-graph-$seed.out" "$out.out"; then
+                continue
+            fi
+            if [ "$status" -eq 1 ] &&
+               cat "$out.out" "$out.err" | grep -q 'Out of memory\.$'; then
+                continue
+            fi
+            echo "05-graph-$seed failed with a tenure region of $size:" >&2
+            cat "$out.out" "$out.err" | tail -n 5 >&2
+            return 1
+        done
     done
 }
 
@@ -84,12 +127,17 @@ run_cases()
         if [ "$tc" = 07-finalizer.noct ]; then
             continue
         fi
+        heaps=
+        case "$tc" in
+        12-*|13-*) heaps='default small full' ;;
+        esac
         run_case "$run" "${tc%.noct}" "$tc" "$tc.out" "$@"
     done
     for seed in 1 2 3 4; do
         run_case "$run" "05-graph-$seed" "$work/05-graph-$seed.noct" \
             "05-graph-$seed.out" "$@"
     done
+    run_full_graphs "$run" "$@"
 }
 
 # Makes the random programs.
