@@ -50,6 +50,13 @@ if [ -f "$build_dir/CMakeCache.txt" ] &&
     system=0
 fi
 
+# The listening case needs the HttpServer API.
+httpserver=1
+if [ -f "$build_dir/CMakeCache.txt" ] &&
+   ! grep -q '^NOCT_ENABLE_API_HTTPSERVER:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
+    httpserver=0
+fi
+
 # A small heap moves the objects through all of the spaces early, fills the
 # graduate space, and sends middle-sized containers straight to tenure.
 small_heap='--gc-nursery-size=65536 --gc-graduate-size=8192'
@@ -251,6 +258,15 @@ if [ "$files" -eq 1 ]; then
         fi
         if [ "$threads" -eq 1 ]; then
             run_threads 15-file-limit-threads 300
+        fi
+        if [ "$httpserver" -eq 1 ]; then
+            cp 15-file-limit-listen.noct.in "$work/15-file-limit-listen.noct"
+            run_case 1 15-file-limit-listen "$work/15-file-limit-listen.noct" \
+                15-file-limit-listen.noct.out -j0
+            run_case 2 15-file-limit-listen "$work/15-file-limit-listen.noct" \
+                15-file-limit-listen.noct.out -j
+            run_case 3 15-file-limit-listen "$work/15-file-limit-listen.noct" \
+                15-file-limit-listen.noct.out -j -O2
         fi
     )
 fi

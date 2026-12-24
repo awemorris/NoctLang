@@ -49,6 +49,7 @@
 #endif
 
 #include <noct/noct.h>
+#include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -171,6 +172,7 @@ struct ffi_item {
 static const struct ffi_item *get_ffi_items(size_t *count);
 static bool get_handle_native(NoctEnv *env, NoctValue *handle, int magic, void **native);
 static bool get_open_socket(NoctEnv *env, NoctValue *handle, struct socket_obj **sock);
+static sock_t open_listener_socket(NoctEnv *env, const struct addrinfo *ai);
 static bool make_socket_handle(NoctEnv *env, NoctValue *handle, sock_t fd);
 static void socket_finalizer(void *native_pointer);
 static void poller_finalizer(void *native_pointer);
@@ -694,6 +696,64 @@ detach_socket(
 	return true;
 }
 
+/*
+ * Opens a socket for one listening address.  When too many files are open,
+ * collects dead handles and tries once more, keeping errno of the first
+ * failure.  Winsock reports its errors without errno and is left as it is.
+ */
+static sock_t
+open_listener_socket(
+	NoctEnv *env,
+	const struct addrinfo *ai)
+{
+	sock_t fd;
+#if !defined(NOCT_TARGET_WINDOWS)
+	int first_error;
+	bool is_at_limit;
+#endif
+
+	/* Opens without a collection in the ordinary case. */
+	fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+	if (fd != SOCK_INVALID)
+		return fd;
+
+#if !defined(NOCT_TARGET_WINDOWS)
+	/* Keeps the error, which the collections can overwrite. */
+	first_error = errno;
+
+	/* Only a limit of open files can be helped by collecting. */
+	is_at_limit = false;
+#if defined(EMFILE)
+	if (first_error == EMFILE)
+		is_at_limit = true;
+#endif
+#if defined(ENFILE)
+	if (first_error == ENFILE)
+		is_at_limit = true;
+#endif
+	if (!is_at_limit)
+		return fd;
+
+	/* Lets the finalizers close what nothing refers to any more. */
+	rt_gc_reclaim_natives(env, false);
+
+	/* Tries once more. */
+	fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+	if (fd == SOCK_INVALID) {
+		errno = first_error;
+		return fd;
+	}
+
+	/* The collection helped, so the next one need not wait. */
+	rt_gc_end_reclaim_delay(env);
+#else
+	UNUSED_PARAMETER(env);
+#endif
+
+	/* Succeeded: the socket is open. */
+	return fd;
+}
+
 /* Implements HttpServer.listen(). */
 static bool
 cfunc_HttpServer_listen(
@@ -748,7 +808,7 @@ cfunc_HttpServer_listen(
 	fd = SOCK_INVALID;
 	for (ai = res; ai != NULL; ai = ai->ai_next) {
 		/* Opens a socket for this address candidate. */
-		fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+		fd = open_listener_socket(env, ai);
 
 		/* Skips an address whose socket could not be opened. */
 		if (fd == SOCK_INVALID)
@@ -770,6 +830,9 @@ cfunc_HttpServer_listen(
 
 	/* Releases the resolved address list. */
 	freeaddrinfo(res);
+
+	/* Reads the host again, which a collection can have moved. */
+	host_s = host.val.str->data;
 
 	/* Reports that no resolved address could be bound. */
 	if (fd == SOCK_INVALID) {
