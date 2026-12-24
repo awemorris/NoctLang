@@ -1277,6 +1277,9 @@ rt_gc_read_clock(void)
 	/* Succeeded: returns the time in nanoseconds. */
 	return seconds * (uint64_t)1000000000 +
 		rest * (uint64_t)1000000000 / (uint64_t)frequency.QuadPart;
+#elif defined(NOCT_TARGET_UNITY)
+	/* The Unity player does not promise the C library's clock(). */
+	return 0;
 #else
 	clock_t ticks;
 	uint64_t seconds;
