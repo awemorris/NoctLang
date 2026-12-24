@@ -296,9 +296,9 @@ an error in a function annotated with anything but `int` or `void`.  A
 
 Functions compiled by an older version returned the value of the first
 argument, or of the first local variable, instead, and `return;`
-returned `1`.  Bytecode files
-(`.nbc`) and applications (`.nap`) that were made with such a version
-keep the old value until they are compiled again.
+returned `1`.  Bytecode files (`.nbc`) and applications (`.nap`) that
+were made with such a version keep the old value until they are
+compiled again.
 
 ## Lambda Functions
 
@@ -367,8 +367,8 @@ func main() {
         voice: "neee"
     };
 
-    // This-call uses -> () syntax. (Equal to myCat.cry(myCat))
-    myCat->cry();
+    // A method call passes the object itself as the first argument, "this".
+    myCat.cry();
 }
 ```
 

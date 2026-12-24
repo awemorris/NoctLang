@@ -680,6 +680,10 @@ noct_get_arg(
 
 This API sets the return value for the current stack frame.
 
+A native function should set a value on every successful path when its
+caller may use the result. The result of a native function that sets no
+value is unspecified, and programs must not rely on it.
+
 ```
 bool
 noct_set_return(
