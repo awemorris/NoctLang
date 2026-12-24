@@ -275,8 +275,8 @@ func main() {
 ## Return Values
 
 A function whose body ends without reaching a `return` statement returns
-the integer `0`.  The value does not depend on the arguments or on the
-local variables.
+the integer `0`, and so does a `return;` statement without a value.  The
+value does not depend on the arguments or on the local variables.
 
 ```
 func log(message) {
@@ -290,11 +290,13 @@ func main() {
 
 This holds for every function, including methods, lambda functions, and
 functions with a return annotation.  At optimization level 2 and above
-the `0` is checked against the annotation like any other value, so only
-an `int` or a `void` function may end this way.
+the `0` is checked against the annotation like any other value, so it is
+an error in a function annotated with anything but `int` or `void`.  A
+`return;` is an error there in every annotated function but a `void` one.
 
 Functions compiled by an older version returned the value of the first
-argument, or of the first local variable, instead.  Bytecode files
+argument, or of the first local variable, instead, and `return;`
+returned `1`.  Bytecode files
 (`.nbc`) and applications (`.nap`) that were made with such a version
 keep the old value until they are compiled again.
 

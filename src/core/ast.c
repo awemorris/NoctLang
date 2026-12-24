@@ -1706,7 +1706,7 @@ ast_accept_return_stmt(
 	stmt->val.return_.has_value = expr != NULL;
 	stmt->line = line;
 
-	/* Synthesizes a default integer 1 payload for bare return statements. */
+	/* Synthesizes a default integer 0 payload for bare return statements. */
 	if (expr == NULL) {
 		term = ast_malloc(sizeof(struct ast_term));
 		if (term == NULL) {
@@ -1716,7 +1716,7 @@ ast_accept_return_stmt(
 
 		memset(term, 0, sizeof(struct ast_term));
 		term->type = AST_TERM_INT;
-		term->val.i = 1;
+		term->val.i = 0;
 
 		expr = ast_malloc(sizeof(struct ast_expr));
 		if (expr == NULL) {

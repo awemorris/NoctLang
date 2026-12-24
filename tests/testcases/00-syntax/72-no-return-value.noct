@@ -1,5 +1,6 @@
-// A function that ends without a return statement returns 0, whatever its
-// arguments and local variables hold.  Every line but the last ones is 0.
+// A function that ends without a return statement or with a return without
+// a value returns 0, whatever its arguments and local variables hold.  Every
+// line but the last ones is 0.
 
 let Counter = class {
     count: 7,
@@ -35,6 +36,12 @@ func typed_int(a: int): int { var x = a; }
 func typed_void(a: int): void { var x = a; }
 func push(a) { Array.push(a, 1); }
 func tail(a) { return arg(a); }
+func bare() { return; }
+func bare_arg(a) { return; }
+func bare_float() { var x = 1.5; x = x * 2.0; return; }
+func bare_branch(a, c) { if (c) { return; } return 9; }
+func bare_loop(a) { for (i in 0..4) { if (i == a) { return; } } return 9; }
+func bare_void(a: int): void { return; }
 
 func main() {
     print(empty());
@@ -61,6 +68,12 @@ func main() {
     print(typed_void(5));
     print(push([]));
     print(tail(5));
+    print(bare());
+    print(bare_arg(5));
+    print(bare_float());
+    print(bare_branch(5, 1));
+    print(bare_loop(2));
+    print(bare_void(5));
 
     var lambda = (a) => { var x = a; };
     print(lambda(5));
@@ -74,4 +87,6 @@ func main() {
     print(branch(5, 1));
     print(branch_else(5, 1));
     print(branch_all(0));
+    print(bare_branch(5, 0));
+    print(bare_loop(9));
 }

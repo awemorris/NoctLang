@@ -262,7 +262,8 @@ a function by name.
 
 It executes the specified function with the given arguments and stores
 the results in the provided return value slot. A Noct function that
-ends without a `return` statement gives the integer `0`.
+ends without a `return` statement, or with a `return;` without a value,
+gives the integer `0`.
 
 ```
 bool
