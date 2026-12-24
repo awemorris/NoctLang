@@ -19,7 +19,12 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <time.h>
 #include <assert.h>
+
+#if defined(NOCT_TARGET_WINDOWS)
+#include <windows.h>
+#endif
 
 /* False assertions. */
 #define NEVER_COME_HERE		0
@@ -179,6 +184,7 @@ struct gc_check {
 
 /* Forward declarations. */
 static void env_gc_cleanup(struct rt_vm *vm);
+static uint64_t rt_gc_read_clock(void);
 static struct rt_string *rt_gc_alloc_string_graduate(struct rt_env *env, const char *data, size_t len, uint32_t hash);
 static struct rt_string *rt_gc_alloc_string_tenure(struct rt_env *env, const char *data, size_t len, uint32_t hash);
 static struct rt_array *rt_gc_alloc_array_graduate(struct rt_env *env, size_t size);
@@ -1055,6 +1061,88 @@ rt_gc_level3_gc(
 }
 
 /*
+ * Collects to give back the native resources of dead objects, unless the
+ * last such collection did not help a short time ago.
+ */
+NOCT_DLL
+void
+rt_gc_reclaim_natives(
+	struct rt_env *env,
+	bool is_silent)
+{
+	uint64_t start_time;
+	uint64_t end_time;
+	uint64_t resume_time;
+	bool has_raised;
+	bool may_skip;
+
+	assert(env != NULL);
+
+	/* Notes when this request arrived. */
+	start_time = rt_gc_read_clock();
+
+	/* Reads the state that the last useless collection left. */
+	HEAP_LOCK(env);
+	resume_time = env->vm->gc.reclaim_resume_time;
+	has_raised = env->vm->gc.reclaim_has_raised;
+	HEAP_UNLOCK(env);
+
+	/*
+	 * A silent caller can always wait.  A caller that reports errors can
+	 * wait only when an error was reported before, because the program
+	 * has survived one.
+	 */
+	may_skip = is_silent;
+	if (has_raised)
+		may_skip = true;
+
+	/* Skips the collection while the pause lasts. */
+	if (may_skip && start_time != 0) {
+		if (start_time < resume_time)
+			return;
+	}
+
+	/*
+	 * The full collection runs a young one first, so the young handles
+	 * that only the dead old containers held live until another one.
+	 */
+	rt_gc_level2_gc(env);
+	(void)rt_gc_young_gc(env);
+
+	/* Notes when the collections finished. */
+	end_time = rt_gc_read_clock();
+
+	/*
+	 * Pauses for as long as the collections took.  Writing this only now
+	 * keeps another thread that failed at the same time from skipping
+	 * while they were still running.
+	 */
+	HEAP_LOCK(env);
+	if (start_time != 0 && end_time != 0)
+		env->vm->gc.reclaim_resume_time = end_time + (end_time - start_time);
+	if (!is_silent)
+		env->vm->gc.reclaim_has_raised = true;
+	HEAP_UNLOCK(env);
+}
+
+/*
+ * Forgets the pause, because the last collection gave something back.
+ */
+NOCT_DLL
+void
+rt_gc_end_reclaim_delay(
+	struct rt_env *env)
+{
+	assert(env != NULL);
+
+	/* Clears the pause and the reported failure together. */
+	HEAP_LOCK(env);
+	env->vm->gc.reclaim_resume_time = 0;
+	env->vm->gc.reclaim_has_raised = false;
+	HEAP_UNLOCK(env);
+}
+
+/*
  * Static Helpers
  */
 
@@ -1075,6 +1163,66 @@ env_gc_cleanup(
 
 	/* Releases the tenure freelist region. */
 	noct_free(vm->gc.tenure_freelist.top);
+}
+
+/*
+ * Reads a clock that only goes forward, in nanoseconds.  Returns zero when
+ * no clock can be read.
+ */
+static uint64_t
+rt_gc_read_clock(void)
+{
+#if defined(NOCT_TARGET_POSIX)
+	struct timespec now;
+
+	/* Reads the monotonic clock. */
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+		return 0;
+
+	/* Succeeded: returns the time in nanoseconds. */
+	return (uint64_t)now.tv_sec * (uint64_t)1000000000 +
+		(uint64_t)now.tv_nsec;
+#elif defined(NOCT_TARGET_WINDOWS)
+	LARGE_INTEGER frequency;
+	LARGE_INTEGER counter;
+	uint64_t seconds;
+	uint64_t rest;
+
+	/* Reads the rate of the performance counter. */
+	if (!QueryPerformanceFrequency(&frequency))
+		return 0;
+	if (frequency.QuadPart <= 0)
+		return 0;
+
+	/* Reads the performance counter. */
+	if (!QueryPerformanceCounter(&counter))
+		return 0;
+
+	/* Converts in two parts, so that the product does not overflow. */
+	seconds = (uint64_t)(counter.QuadPart / frequency.QuadPart);
+	rest = (uint64_t)(counter.QuadPart % frequency.QuadPart);
+
+	/* Succeeded: returns the time in nanoseconds. */
+	return seconds * (uint64_t)1000000000 +
+		rest * (uint64_t)1000000000 / (uint64_t)frequency.QuadPart;
+#else
+	clock_t ticks;
+	uint64_t seconds;
+	uint64_t rest;
+
+	/* Reads the processor time, the only portable clock left. */
+	ticks = clock();
+	if (ticks == (clock_t)-1)
+		return 0;
+
+	/* Converts in two parts, so that the product does not overflow. */
+	seconds = (uint64_t)ticks / (uint64_t)CLOCKS_PER_SEC;
+	rest = (uint64_t)ticks % (uint64_t)CLOCKS_PER_SEC;
+
+	/* Succeeded: returns the time in nanoseconds. */
+	return seconds * (uint64_t)1000000000 +
+		rest * (uint64_t)1000000000 / (uint64_t)CLOCKS_PER_SEC;
+#endif
 }
 
 /* Allocates a string object in the graduate region. */

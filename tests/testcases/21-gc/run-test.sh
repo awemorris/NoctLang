@@ -35,14 +35,15 @@ if [ -f "$build_dir/CMakeCache.txt" ]; then
     done
 fi
 
-# The finalizer case and the moved-path cases open files.
+# The finalizer case, the moved-path cases, and the file-limit cases open files.
 files=1
 if [ -f "$build_dir/CMakeCache.txt" ] &&
    ! grep -q '^NOCT_ENABLE_API_FILE:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
     files=0
 fi
 
-# The threaded moved-path case catches errors with System.pcall().
+# The threaded moved-path case and the file-limit case catch errors with
+# System.pcall().
 system=1
 if [ -f "$build_dir/CMakeCache.txt" ] &&
    ! grep -q '^NOCT_ENABLE_API_SYSTEM:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
@@ -59,6 +60,10 @@ full_heap='--gc-nursery-size=262144 --gc-graduate-size=65536'
 full_heap="$full_heap --gc-tenure-size=1114112"
 full_graph_heap='--gc-nursery-size=65536 --gc-graduate-size=8192'
 full_graph_heap="$full_graph_heap --gc-lop-threshold=4096"
+
+# The small heap with a tenure region that holds the live objects of the
+# file-limit cases with room to spare.
+roomy_heap="$small_heap --gc-tenure-size=33554432"
 
 cd "$suite_dir"
 
@@ -77,6 +82,7 @@ run_case()
         default) heap_options= ;;
         small)   heap_options=$small_heap ;;
         full)    heap_options=$full_heap ;;
+        roomy)   heap_options=$roomy_heap ;;
         esac
         out="$work/$name-$run-$heap"
         echo "$name ($heap heap)"
@@ -196,6 +202,24 @@ if [ "$threads" -eq 1 ]; then
     fi
 fi
 
+# Runs a program whose open files are all live, which must still end with the
+# usual error.
+run_limit_full()
+{
+    run=$1
+    shift
+    out="$work/15-file-limit-full-$run"
+    echo '15-file-limit-full'
+    status=0
+    $limit "$NOCT" "$@" 15-file-limit-full.noct.in \
+        > "$out.out" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] || ! grep -q 'Cannot open file' "$out.out"; then
+        echo "15-file-limit-full ended with $status:" >&2
+        tail -n 5 "$out.out" >&2
+        return 1
+    fi
+}
+
 # A handle that is not finalized keeps its file open.  The limit holds only
 # for this subshell.
 if [ "$files" -eq 1 ]; then
@@ -206,6 +230,28 @@ if [ "$files" -eq 1 ]; then
         run_case 1 07-finalizer 07-finalizer.noct 07-finalizer.noct.out -j0
         run_case 2 07-finalizer 07-finalizer.noct 07-finalizer.noct.out -j
         run_case 3 07-finalizer 07-finalizer.noct 07-finalizer.noct.out -j -O2
+    )
+    echo '(Open-file limit: interpreter, JIT, JIT + -O2)'
+    (
+        set -e
+        ulimit -n 40
+        run_limit_full 1 -j0
+        run_limit_full 2 -j
+        run_limit_full 3 -j -O2
+        heaps='default roomy'
+        if [ "$system" -eq 1 ]; then
+            sed "s|WORK|$work|g" 15-file-limit.noct.in \
+                > "$work/15-file-limit.noct"
+            run_case 1 15-file-limit "$work/15-file-limit.noct" \
+                15-file-limit.noct.out -j0
+            run_case 2 15-file-limit "$work/15-file-limit.noct" \
+                15-file-limit.noct.out -j
+            run_case 3 15-file-limit "$work/15-file-limit.noct" \
+                15-file-limit.noct.out -j -O2
+        fi
+        if [ "$threads" -eq 1 ]; then
+            run_threads 15-file-limit-threads 300
+        fi
     )
 fi
 echo 'All GC tests passed.'

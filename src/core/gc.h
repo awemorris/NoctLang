@@ -205,6 +205,19 @@ struct rt_gc_info {
 
 	/* Objects that the current young collection has copied. */
 	size_t copied_count;
+
+	/*
+	 * Time in nanoseconds until which a collection for a failed open is
+	 * skipped, because the last one did not help.  Zero skips none.  The
+	 * heap lock guards it and the flag below.
+	 */
+	uint64_t reclaim_resume_time;
+
+	/*
+	 * Set when a function that reports an error still failed to open
+	 * after such a collection.  A successful reopen clears it.
+	 */
+	bool reclaim_has_raised;
 };
 
 /*
@@ -310,6 +323,24 @@ void rt_gc_level2_gc(struct rt_env *env);
 
 /* Manually triggers a full GC. (tenure, nursery + graduate) */
 void rt_gc_level3_gc(struct rt_env *env);
+
+/*
+ * Reclaiming native resources
+ */
+
+/*
+ * Runs a full and then a young collection, so that the finalizers give back
+ * the file descriptors of dead handles.  Does nothing while the last one did
+ * not help, unless the caller reports errors and none has been reported yet.
+ * The caller must hold no heap lock, and every string data pointer that it
+ * holds is stale afterwards.  The API library calls the two functions, so a
+ * shared build exports them.  is_silent is true when the caller reports no
+ * error for a failed open.
+ */
+NOCT_DLL void rt_gc_reclaim_natives(struct rt_env *env, bool is_silent);
+
+/* Ends the pause after a reopen succeeded. */
+NOCT_DLL void rt_gc_end_reclaim_delay(struct rt_env *env);
 
 /*
  * Multithread Support

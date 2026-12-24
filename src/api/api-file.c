@@ -868,6 +868,8 @@ static bool cfunc_FileUtil_mmap64(NoctEnv *env);
 static bool cfunc_FileUtil_mflush(NoctEnv *env);
 static bool cfunc_FileUtil_munmap(NoctEnv *env);
 static bool (*file_cfunc_for_id(enum file_cfunc_id id))(NoctEnv *env);
+static bool file_reclaim_after_limit(NoctEnv *env, NoctValue *path, const char **path_s, bool is_silent);
+static FILE *file_open_stream(NoctEnv *env, NoctValue *path, const char **path_s, const char *mode, bool is_silent);
 static void file_open_failure(NoctEnv *env, NoctValue *ret, struct file_open_state *state);
 static void file_name_list_cleanup(struct file_name_list *list);
 static bool fileutil_try_read_pinned(NoctEnv *env, NoctValue *path, NoctValue *ret);
@@ -1112,7 +1114,7 @@ fileutil_try_read_pinned(
 		return false;
 
 	/* Opens the requested path. */
-	file = fopen(path_s, "rb");
+	file = file_open_stream(env, path, &path_s, "rb", true);
 	if (file == NULL) {
 		result = fileutil_try_read_finish(env, ret, file, NULL, false);
 		return result;
@@ -1249,8 +1251,11 @@ fileutil_try_write_pinned(
 
 	/* Writes and closes the file when it can be opened. */
 	return_value = 0;
-	file = fopen(path_s, "wb");
+	file = file_open_stream(env, path, &path_s, "wb", true);
 	if (file != NULL) {
+		/* Reads the text again, which a collection can have moved. */
+		text_s = text->val.str->data;
+
 		/* Writes the complete text before flushing it. */
 		length = strlen(text_s);
 		actual = fwrite(text_s, 1, length, file);
@@ -1519,6 +1524,7 @@ fileutil_mmap_pinned(
 	long page_size;
 	struct stat st;
 	int prot;
+	int first_error;
 	off_t os_offset;
 #elif defined(NOCT_TARGET_WINDOWS)
 	SYSTEM_INFO system_info;
@@ -1628,6 +1634,17 @@ fileutil_mmap_pinned(
 
 	/* Opens the source file with the requested access. */
 	work.fd = open(path_s, allow_write ? O_RDWR : O_RDONLY);
+	if (work.fd < 0) {
+		/* Collects dead handles at the limit of open files. */
+		if (file_reclaim_after_limit(env, path, &path_s, false)) {
+			first_error = errno;
+			work.fd = open(path_s, allow_write ? O_RDWR : O_RDONLY);
+			if (work.fd >= 0)
+				rt_gc_end_reclaim_delay(env);
+			else
+				errno = first_error;
+		}
+	}
 	if (work.fd < 0) {
 		noct_error(env, N_TR("Cannot open file %s for mapping: %s"), path_s, strerror(errno));
 		return false;
@@ -2062,6 +2079,93 @@ file_finalizer(
 	noct_free(handle);
 }
 
+/*
+ * Collects dead handles after an open failed because too many files are
+ * open.  Returns true when the caller should try the open once more, with
+ * *path_s read again and errno still that of the failed open.  is_silent is
+ * true when the caller reports no error for the failure.
+ */
+static bool
+file_reclaim_after_limit(
+	NoctEnv *env,
+	NoctValue *path,
+	const char **path_s,
+	bool is_silent)
+{
+	int first_error;
+	bool is_at_limit;
+
+	/* Keeps the error of the open, which the collections can overwrite. */
+	first_error = errno;
+
+	/* Only a limit of open files can be helped by collecting. */
+	is_at_limit = false;
+#if defined(EMFILE)
+	if (first_error == EMFILE)
+		is_at_limit = true;
+#endif
+#if defined(ENFILE)
+	if (first_error == ENFILE)
+		is_at_limit = true;
+#endif
+	if (!is_at_limit)
+		return false;
+
+	/* Lets the finalizers close what nothing refers to any more. */
+	rt_gc_reclaim_natives(env, is_silent);
+
+	/* Reads the path again, which the collections can have moved. */
+	*path_s = path->val.str->data;
+
+	/* Gives the caller the error of the open. */
+	errno = first_error;
+
+	/* Succeeded: the open is worth one more try. */
+	return true;
+}
+
+/*
+ * Opens a stream like fopen(), and collects dead handles and tries once more
+ * when too many files are open.  mode must not point into the heap.  Returns
+ * NULL with errno of the first failure when the file cannot be opened.
+ */
+static FILE *
+file_open_stream(
+	NoctEnv *env,
+	NoctValue *path,
+	const char **path_s,
+	const char *mode,
+	bool is_silent)
+{
+	FILE *file;
+	int first_error;
+
+	/* Opens without a collection in the ordinary case. */
+	file = fopen(*path_s, mode);
+	if (file != NULL)
+		return file;
+
+	/* Reports the failure unless a collection can help. */
+	if (!file_reclaim_after_limit(env, path, path_s, is_silent))
+		return NULL;
+
+	/* Keeps the first error across the second try. */
+	first_error = errno;
+
+	/* Tries once more. */
+	file = fopen(*path_s, mode);
+	if (file == NULL) {
+		errno = first_error;
+		return NULL;
+	}
+
+	/* The collection helped, so the next one need not wait. */
+	rt_gc_end_reclaim_delay(env);
+
+	/* Succeeded: the stream is open. */
+	return file;
+}
+
 /* Releases native ownership after a failed File construction. */
 static void
 file_open_failure(
@@ -2119,11 +2223,20 @@ cfunc_File_open(
 		return false;
 	}
 
-	/* Accepts only the historical read and write modes. */
-	if (strcmp(mode_s, "r") != 0 &&
-	    strcmp(mode_s, "rb") != 0 &&
-	    strcmp(mode_s, "w") != 0 &&
-	    strcmp(mode_s, "wb") != 0) {
+	/*
+	 * Accepts only the historical read and write modes.  Each is replaced
+	 * by a constant, because a collection during the open can move the
+	 * string.
+	 */
+	if (strcmp(mode_s, "r") == 0) {
+		mode_s = "r";
+	} else if (strcmp(mode_s, "rb") == 0) {
+		mode_s = "rb";
+	} else if (strcmp(mode_s, "w") == 0) {
+		mode_s = "w";
+	} else if (strcmp(mode_s, "wb") == 0) {
+		mode_s = "wb";
+	} else {
 		noct_error(env, N_TR("Unsupported file mode."));
 		file_open_failure(env, &ret, &state);
 		(void)noct_unpin_local(env, 3, &path, &mode, &ret);
@@ -2131,7 +2244,7 @@ cfunc_File_open(
 	}
 
 	/* Opens the requested file stream. */
-	state.file = fopen(path_s, mode_s);
+	state.file = file_open_stream(env, &path, &path_s, mode_s, false);
 	if (state.file == NULL) {
 		noct_error(env, N_TR("Cannot open file %s."), path_s);
 		file_open_failure(env, &ret, &state);
@@ -2868,7 +2981,7 @@ cfunc_FileUtil_checkFileExists(
 	}
 
 	/* Tests readability using the historical stream-open probe. */
-	file = fopen(path_s, "rb");
+	file = file_open_stream(env, &path, &path_s, "rb", true);
 	exists = file != NULL;
 	if (file != NULL)
 		(void)fclose(file);
@@ -2927,6 +3040,7 @@ cfunc_FileUtil_listDirectory(
 	size_t allocation;
 	size_t name_length;
 	int stat_result;
+	int first_error;
 	bool omit_entry;
 #endif
 
@@ -2958,6 +3072,17 @@ cfunc_FileUtil_listDirectory(
 	/* Enumerates an accessible POSIX directory. */
 	allocation = 0;
 	list.dir = opendir(path_s);
+	if (list.dir == NULL) {
+		/* Collects dead handles at the limit of open files. */
+		if (file_reclaim_after_limit(env, &path, &path_s, true)) {
+			first_error = errno;
+			list.dir = opendir(path_s);
+			if (list.dir != NULL)
+				rt_gc_end_reclaim_delay(env);
+			else
+				errno = first_error;
+		}
+	}
 	if (list.dir != NULL) {
 		/* Reads entries until the directory is exhausted. */
 		for (;;) {
@@ -3126,7 +3251,7 @@ cfunc_FileUtil_readTextEucJp(
 	}
 
 	/* Opens the source file or returns the historical empty string. */
-	file = fopen(path_s, "rb");
+	file = file_open_stream(env, &path, &path_s, "rb", true);
 	if (file == NULL) {
 		result = noct_set_return_make_string(env, &ret, "");
 		(void)noct_unpin_local(env, 2, &path, &ret);
@@ -3370,7 +3495,7 @@ cfunc_FileUtil_getFileSize(
 	}
 
 	/* Opens the file or returns the historical zero sentinel. */
-	file = fopen(path_s, "rb");
+	file = file_open_stream(env, &path, &path_s, "rb", true);
 	if (file == NULL) {
 		result = noct_set_return_make_int(env, &ret, 0);
 		(void)noct_unpin_local(env, 2, &path, &ret);
@@ -3435,7 +3560,7 @@ cfunc_FileUtil_readText(
 	}
 
 	/* Opens the source file. */
-	file = fopen(path_s, "rb");
+	file = file_open_stream(env, &path, &path_s, "rb", false);
 	if (file == NULL) {
 		noct_error(env, N_TR("Cannot open file %s."), path_s);
 		(void)noct_unpin_local(env, 2, &path, &ret);
@@ -3533,12 +3658,15 @@ cfunc_FileUtil_writeText(
 	}
 
 	/* Opens the destination file. */
-	file = fopen(path_s, "wb");
+	file = file_open_stream(env, &path, &path_s, "wb", false);
 	if (file == NULL) {
 		noct_error(env, N_TR("Cannot open file %s."), path_s);
 		(void)noct_unpin_local(env, 3, &path, &text, &ret);
 		return false;
 	}
+
+	/* Reads the text again, which a collection can have moved. */
+	text_s = text.val.str->data;
 
 	/* Writes the complete text payload. */
 	length = strlen(text_s);
@@ -3609,7 +3737,7 @@ cfunc_FileUtil_readForEachLine(
 	}
 
 	/* Opens the source file. */
-	file = fopen(path_s, "rb");
+	file = file_open_stream(env, &path, &path_s, "rb", false);
 	if (file == NULL) {
 		noct_error(env, N_TR("Cannot open file %s."), path_s);
 		(void)noct_unpin_local(env, 4, &path, &function_value, &line, &ret);
@@ -3712,7 +3840,7 @@ cfunc_FileUtil_writeForEachLine(
 	path_s = path.val.str->data;
 
 	/* Opens the destination file. */
-	file = fopen(path_s, "wb");
+	file = file_open_stream(env, &path, &path_s, "wb", false);
 	if (file == NULL) {
 		noct_error(env, N_TR("Cannot open file %s."), path_s);
 		(void)noct_unpin_local(env, 4, &path, &lines, &line, &ret);
