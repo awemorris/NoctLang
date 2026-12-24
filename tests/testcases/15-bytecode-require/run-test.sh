@@ -218,6 +218,27 @@ printf '2\n3\n2\n' > "$APP_PATH/shared.expected"
 check_shared_app relative
 check_shared_app absolute
 
+# A function with an empty body has no bytecode at all without line numbers.
+# It must load and return the same as from source at every optimize level.
+mkdir "$TMP/empty"
+cp "$SUITE_DIR/empty.noct" "$TMP/empty/empty.noct"
+(
+	cd "$TMP/empty"
+	"$NOCT" -j0 empty.noct > expected.out
+	grep -x end expected.out >/dev/null
+	for level in 0 1 2 3 9; do
+		"$NOCT" --compile -O$level empty.noct
+		"$NOCT" --compile --app -O$level source.nap empty.noct
+		"$NOCT" --compile --app -O$level bytecode.nap empty.nbc
+		for jit in -j0 -j; do
+			for program in empty.noct empty.nbc source.nap bytecode.nap; do
+				"$NOCT" $jit -O$level $program > run.out
+				diff -u expected.out run.out
+			done
+		done
+	done
+)
+
 # A link name that does not fit in one metadata line of the bytecode is an
 # error with a message, and the longest name that fits still works.
 mkdir "$TMP/long"
