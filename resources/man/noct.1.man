@@ -50,6 +50,10 @@ API.
 CPU code may divide eligible loops into multiple synchronous GPU regions in
 one function. This means successive offload sessions on the selected device,
 not simultaneous use of multiple physical GPUs.
+.PP
+Whether a function is interpreted, compiled to machine code or bytecode, or
+translated to C, its parameters, local variables, and temporary values may
+use up to 127 slots together.
 .SH OPTIONS
 .TP
 .B --compile

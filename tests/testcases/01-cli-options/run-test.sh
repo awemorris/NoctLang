@@ -84,7 +84,8 @@ for type in '' ': int'; do
                       "--ansic -O2 $work/wide.c"; do
             status=0
             # shellcheck disable=SC2086
-            $NOCT $option "$work/wide.noct" > "$work/wide.out" 2>&1 ||
+            LC_ALL=C $NOCT $option "$work/wide.noct" \
+                > "$work/wide.out" 2>&1 ||
                 status=$?
             if [ "$count" -eq 127 ]; then
                 test "$status" -eq 0
