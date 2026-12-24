@@ -205,7 +205,9 @@ if [ "$threads" -eq 1 ]; then
     run_threads 10-threads-resize 20000
     run_threads 11-threads-copy 2000
     if [ "$files" -eq 1 ] && [ "$system" -eq 1 ]; then
-        run_threads 16-moved-path-threads 2000
+        # A few hundred steps move the paths often enough, and the heap check
+        # in a checking build takes longer with every step.
+        run_threads 16-moved-path-threads 200
     fi
 fi
 
