@@ -195,12 +195,16 @@ struct rt_gc_info {
 	bool young_gc_deferred;
 
 	/*
-	 * Visits of the young collections to superseded tenure objects since
-	 * the last old collection, and the objects that one left in tenure.
-	 * The old collection runs again when the former exceeds the latter.
+	 * Work of the young collections for superseded tenure objects since
+	 * the last old collection, and the cost to mark the objects that one
+	 * left in tenure.  The old collection runs again when the former
+	 * exceeds the latter.
 	 */
 	size_t superseded_work;
-	size_t tenure_live_count;
+	size_t tenure_live_cost;
+
+	/* Objects that the current young collection has copied. */
+	size_t copied_count;
 };
 
 /*

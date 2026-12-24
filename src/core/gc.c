@@ -95,15 +95,18 @@
 	 IS_YOUNG_OBJ((v)->val.obj))
 
 /*
- * Number of visits to superseded tenure objects that never triggers an old
+ * Amount of work for superseded tenure objects that never triggers an old
  * collection.  A checking build uses a small one, so that small tests get
  * there.
  */
 #if defined(NOCT_USE_GC_CHECK)
 #define SUPERSEDED_WORK_MIN	256
 #else
-#define SUPERSEDED_WORK_MIN	65536
+#define SUPERSEDED_WORK_MIN	4096
 #endif
+
+/* Number of container slots that cost an old collection as much as one visit. */
+#define SLOTS_PER_VISIT		16
 
 /*
  * Number of slots that the worklist of the young collection may hold.  A
@@ -192,6 +195,7 @@ static uint32_t rt_gc_clear_young_marks(struct rt_gc_object *list);
 static uint32_t rt_gc_detach_finalizers(struct rt_gc_object *list, struct gc_finalize_entry *table);
 static size_t rt_gc_superseded_work_max(struct rt_env *env);
 static void rt_gc_remember(struct rt_env *env, struct rt_gc_object *obj);
+static size_t rt_gc_get_mark_cost(const struct rt_gc_object *obj);
 static bool rt_gc_is_superseded(const struct rt_gc_object *obj);
 static bool rt_gc_has_young_reference(struct rt_gc_object *obj);
 static void rt_gc_scan_container(struct rt_env *env, struct rt_gc_object *obj);
@@ -1977,6 +1981,7 @@ rt_gc_young_gc_body(
 	int sp;
 	uint32_t finalize_size;
 	uint32_t finalize_count;
+	size_t copied_count;
 
 	/* Makes sure that the worklist can always take a root slot. */
 	if (env->vm->gc.work_cap == 0) {
@@ -2020,6 +2025,7 @@ rt_gc_young_gc_body(
 	 */
 	tenure_end = env->vm->gc.tenure_list;
 	env->vm->gc.work_overflow = false;
+	env->vm->gc.copied_count = 0;
 
 	/*
 	 * Mark and Copy objects.
@@ -2070,7 +2076,13 @@ rt_gc_young_gc_body(
 	obj = env->vm->gc.remember_set;
 	while (obj != NULL) {
 		next = obj->rem_next;
+		copied_count = env->vm->gc.copied_count;
 		rt_gc_scan_container(env, obj);
+
+		/* Counts the copies that only a superseded object may keep. */
+		if (rt_gc_is_superseded(obj))
+			env->vm->gc.superseded_work += env->vm->gc.copied_count - copied_count;
+
 		obj = next;
 	}
 
@@ -2220,11 +2232,11 @@ rt_gc_detach_finalizers(
 }
 
 /*
- * Returns the number of visits to superseded tenure objects that the young
- * collections may make before an old collection.
+ * Returns the work that the young collections may do for superseded tenure
+ * objects before an old collection:  the visits to them, and the copies of
+ * what they refer to.
  *
- * An old collection costs about one visit for every live tenure object.  With
- * this limit, neither the visits nor the old collections cost more than a
+ * With this limit, neither the work nor the old collections cost more than a
  * constant times the other.
  */
 static size_t
@@ -2232,10 +2244,33 @@ rt_gc_superseded_work_max(
 	struct rt_env *env)
 {
 	/* Keeps a small heap from collecting too often. */
-	if (env->vm->gc.tenure_live_count < SUPERSEDED_WORK_MIN)
+	if (env->vm->gc.tenure_live_cost < SUPERSEDED_WORK_MIN)
 		return SUPERSEDED_WORK_MIN;
 
-	return env->vm->gc.tenure_live_count;
+	return env->vm->gc.tenure_live_cost;
+}
+
+/*
+ * Returns the cost for an old collection to mark an object, in visits.
+ *
+ * The mark also looks at every slot of a container.  A large container would
+ * otherwise count as little as a string, and the old collections would run far
+ * too often.
+ */
+static size_t
+rt_gc_get_mark_cost(
+	const struct rt_gc_object *obj)
+{
+	size_t slot_count;
+
+	/* Gets the number of slots that the mark looks at. */
+	slot_count = 0;
+	if (obj->type == RT_GC_TYPE_ARRAY)
+		slot_count = ((const struct rt_array *)obj)->size;
+	else if (obj->type == RT_GC_TYPE_DICT)
+		slot_count = ((const struct rt_dict *)obj)->alloc_size;
+
+	return 1 + slot_count / SLOTS_PER_VISIT;
 }
 
 /*
@@ -2617,6 +2652,7 @@ rt_gc_copy_young_object(
 
 		/* Marks the copy, so another visit neither copies nor descends. */
 		(*obj)->is_marked = true;
+		gc->copied_count++;
 
 		/* Queues inner reference slots for traversal. */
 		switch ((*obj)->type) {
@@ -3072,7 +3108,7 @@ rt_gc_old_gc_body(
 	struct rt_gc_object *next_obj;
 	struct rt_frame *frame;
 	struct rt_env *e;
-	size_t live_count;
+	size_t live_cost;
 	uint32_t i;
 	int sp;
 
@@ -3164,8 +3200,8 @@ rt_gc_old_gc_body(
 	 * Skipping a whole old-GC cycle merely delays reclamation.
 	 */
 
-	/* Frees all unmarked objects in the tenure list, and counts the rest. */
-	live_count = 0;
+	/* Frees all unmarked tenure objects, and adds up the cost of the rest. */
+	live_cost = 0;
 	obj = env->vm->gc.tenure_list;
 	while (obj != NULL) {
 		next_obj = obj->next;
@@ -3173,13 +3209,13 @@ rt_gc_old_gc_body(
 		if (!obj->is_marked) {
 			rt_gc_free_old_object(env, obj);
 		} else {
-			live_count++;
+			live_cost += rt_gc_get_mark_cost(obj);
 		}
 
 		obj = next_obj;
 	}
 
-	env->vm->gc.tenure_live_count = live_count;
+	env->vm->gc.tenure_live_cost = live_cost;
 
 	/* Lets the young collections try again, as there may be room now. */
 	env->vm->gc.young_gc_deferred = false;
@@ -3958,7 +3994,7 @@ rt_gc_check_superseded_work(
 	if (check->when == GC_CHECK_AFTER_YOUNG) {
 		if (work < check->superseded_count)
 			rt_gc_check_fail(check, "visits are not counted", NULL, "superseded_work", work, NULL);
-		if (work - check->superseded_count > rt_gc_superseded_work_max(check->env))
+		if (work > rt_gc_superseded_work_max(check->env) + check->superseded_count + gc->copied_count)
 			rt_gc_check_fail(check, "old collection is overdue", NULL, "superseded_work", work, NULL);
 	}
 }
