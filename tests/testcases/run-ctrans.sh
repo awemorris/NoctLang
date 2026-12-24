@@ -104,7 +104,8 @@ for level in 0 2; do
 			"$work_dir/thread-O$level.out"
 	fi
 
-	for tc in "$root"/tests/testcases/ctrans/*.noct; do
+	for tc in "$root"/tests/testcases/ctrans/*.noct \
+		"$root/tests/testcases/00-syntax/72-no-return-value.noct"; do
 		name=$(basename "$tc" .noct)-O$level
 		expected="$tc.out"
 		echo "$tc"

@@ -239,6 +239,27 @@ cp "$SUITE_DIR/empty.noct" "$TMP/empty/empty.noct"
 	done
 )
 
+# A function without a return value returns the same 0 from source, from
+# bytecode and from an application at every optimize level.
+mkdir "$TMP/no-return"
+cp "$SUITE_DIR/../00-syntax/72-no-return-value.noct" "$TMP/no-return/main.noct"
+cp "$SUITE_DIR/../00-syntax/72-no-return-value.noct.out" \
+	"$TMP/no-return/expected.out"
+(
+	cd "$TMP/no-return"
+	for level in 0 1 2 3 9; do
+		"$NOCT" --compile -O$level main.noct
+		"$NOCT" --compile --app -O$level source.nap main.noct
+		"$NOCT" --compile --app -O$level bytecode.nap main.nbc
+		for jit in -j0 -j; do
+			for program in main.noct main.nbc source.nap bytecode.nap; do
+				"$NOCT" $jit -O$level $program > run.out
+				diff -u expected.out run.out
+			done
+		done
+	done
+)
+
 # A link name that does not fit in one metadata line of the bytecode is an
 # error with a message, and the longest name that fits still works.
 mkdir "$TMP/long"

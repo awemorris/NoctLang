@@ -263,6 +263,7 @@ static bool lir_lineinfo = true;
 static uint32_t lir_count_local(struct hir_block *func);
 static bool lir_visit_block(struct hir_block *block);
 static bool lir_visit_basic_block(struct hir_block *block);
+static bool lir_emit_implicit_return(void);
 static bool lir_check_succ_loop_head(struct hir_block *block, struct hir_block **loop);
 static bool lir_visit_if_block(struct hir_block *block);
 static bool lir_visit_for_block(struct hir_block *block);
@@ -1707,6 +1708,15 @@ lir_visit_basic_block(
 		stmt = stmt->next;
 	}
 
+	/* Gives the function a value where control falls off the end of its body. */
+	if (block->succ != NULL &&
+	    block->succ->type == HIR_BLOCK_END &&
+	    !block->is_return_edge) {
+		ok = lir_emit_implicit_return();
+		if (!ok)
+			return false;
+	}
+
 #if defined(NOCT_USE_OPTIMIZER)
 	/*
 	 * A source-level fallthrough has no return operand to prove.
@@ -1783,6 +1793,41 @@ lir_visit_basic_block(
 	}
 
 	/* Succeeded: lowered the basic block. */
+	return true;
+}
+
+/*
+ * Emits the integer 0 that a function returns without a return statement.
+ *
+ * The return slot is also the first argument or the first local variable,
+ * so it holds an unrelated value until it is written here.
+ */
+static bool
+lir_emit_implicit_return(void)
+{
+	bool ok;
+
+	ok = lir_put_opcode(OP_ICONST);
+	if (!ok)
+		return false;
+
+	ok = lir_put_tmpvar(0);
+	if (!ok)
+		return false;
+
+	ok = lir_put_imm32(0);
+	if (!ok)
+		return false;
+
+#if defined(NOCT_USE_OPTIMIZER)
+	/* Stores the tag, which the JIT leaves out for a slot of a fixed type. */
+	lir_note_tmpvar_type(0, NOCT_VALUE_INT);
+	ok = lir_put_materialize_type(0, NOCT_VALUE_INT);
+	if (!ok)
+		return false;
+#endif
+
+	/* Succeeded: the return slot holds the integer 0. */
 	return true;
 }
 

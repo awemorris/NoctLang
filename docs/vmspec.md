@@ -158,6 +158,11 @@ convention:
 - **Argument values** are stored in the lower-numbered temporary slots  
   (starting at index `0`).
   - Index `0` is also used to return a function’s result to the caller.
+    The compiler stores the integer `0` there wherever control reaches
+    the end of a function without a `return` statement.  The VM itself
+    returns whatever the slot holds, so bytecode made by an older
+    compiler returns its first argument or local variable instead and
+    has to be compiled again.
 - **Lexical local variables** declared inside the function body are  
   assigned to the next available slots.
 - **Intermediate results** from expression evaluation are stored in  

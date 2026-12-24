@@ -261,7 +261,8 @@ This API enters the virtual machine in the current thread and invokes
 a function by name.
 
 It executes the specified function with the given arguments and stores
-the results in the provided return value slot.
+the results in the provided return value slot. A Noct function that
+ends without a `return` statement gives the integer `0`.
 
 ```
 bool
