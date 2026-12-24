@@ -32,9 +32,12 @@ File.close(file);
 Closes a file.
 
 Close a file when it is no longer needed.  The GC closes a file that nothing
-refers to any more, but this may happen much later.  When the open files reach
-the limit of the system, the `File` and `FileUtil` functions collect garbage
-and try to open once more.  Closing files is still the better way.
+refers to any more, but this may happen much later.  When an open fails because
+the process or the system has too many open files, the `File` and `FileUtil`
+functions and `HttpServer.listen` collect garbage and try to open again.  While
+the limit stays reached, a function that reports no error, such as
+`FileUtil.checkFileExists`, can answer as it does for a missing file.  Closing
+files is still the better way.
 
 ```
 var file = File.open("test.bin", "r");

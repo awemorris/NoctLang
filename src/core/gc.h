@@ -210,14 +210,15 @@ struct rt_gc_info {
 
 	/*
 	 * Time in nanoseconds until which a collection for a failed open is
-	 * skipped, because the last one did not help.  Zero skips none.  The
-	 * heap lock guards it and the flag below.
+	 * skipped, because the last open that collected still failed at the
+	 * limit of open files.  Zero skips none.  The heap lock guards it and
+	 * the flag below.
 	 */
 	uint64_t reclaim_resume_time;
 
 	/*
-	 * Set when a function that reports an error still failed to open
-	 * after such a collection.  A successful reopen clears it.
+	 * Set when a function that reports an error still failed at the limit
+	 * after its collections.  An open that a collection helped clears it.
 	 */
 	bool reclaim_has_raised;
 
@@ -339,19 +340,34 @@ void rt_gc_level3_gc(struct rt_env *env);
  * Reclaiming native resources
  */
 
-/*
- * Runs a full and then a young collection, so that the finalizers give back
- * the file descriptors of dead handles.  Does nothing while the last one did
- * not help, unless the caller reports errors and none has been reported yet.
- * The caller must hold no heap lock, and every string data pointer that it
- * holds is stale afterwards.  The API library calls the two functions, so a
- * shared build exports them.  is_silent is true when the caller reports no
- * error for a failed open.
- */
-NOCT_DLL void rt_gc_reclaim_natives(struct rt_env *env, bool is_silent);
+/* What one failed open has spent on collections.  All zero before the first try. */
+struct rt_gc_reclaim {
+	/* Time that the collections have taken, in nanoseconds. */
+	uint64_t elapsed;
 
-/* Ends the pause after a reopen succeeded. */
-NOCT_DLL void rt_gc_end_reclaim_delay(struct rt_env *env);
+	/* Number of collections run. */
+	int count;
+};
+
+/*
+ * Tells whether an open that was just tried should be tried again.  The caller
+ * calls this after every try, with is_at_limit true when that try failed
+ * because too many files are open.  The function then collects, so that the
+ * finalizers give back the descriptors of dead handles, and returns true.
+ *
+ * It returns false when the open did not hit the limit, when this open has
+ * collected as often or as long as it may, and while a pause lasts.  A pause
+ * starts when an open still fails at the limit after its collections, and
+ * lasts as long as they took, so a program that stays at the limit does not
+ * collect at every call.  is_silent is true when the caller reports no error
+ * for a failed open; such a caller always waits out a pause, and any other
+ * caller only after an error was reported before.
+ *
+ * The caller must hold no heap lock.  After a true result, every string data
+ * pointer that it holds is stale.  The API library calls this, so a shared
+ * build exports it.
+ */
+NOCT_DLL bool rt_gc_retry_open(struct rt_env *env, struct rt_gc_reclaim *reclaim, bool is_silent, bool is_at_limit);
 
 /*
  * Multithread Support

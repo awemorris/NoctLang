@@ -124,6 +124,25 @@
 #define REF_SLOTS_PER_VISIT	4
 
 /*
+ * Collections that one failed open may run.  With threads, another one can
+ * take the freed descriptors before the open is tried again.  Without threads,
+ * a second collection would find nothing new.
+ */
+#if defined(NOCT_USE_MULTITHREAD)
+#define RECLAIM_COUNT_MAX	3
+#else
+#define RECLAIM_COUNT_MAX	1
+#endif
+
+/*
+ * The longest pause after a collection that did not help, and the longest
+ * that one open keeps collecting, in nanoseconds.  A collection can wait long
+ * for a thread that blocks outside a safepoint, and this bounds the time that
+ * a silent function may then answer as it does for a missing file.
+ */
+#define RECLAIM_TIME_MAX	((uint64_t)1000000000)
+
+/*
  * Number of slots that the worklist of the young collection may hold.  A
  * checking build uses a small one, so that every test runs the path for a
  * worklist that cannot grow.
@@ -1090,27 +1109,71 @@ rt_gc_level3_gc(
 }
 
 /*
- * Collects to give back the native resources of dead objects, unless the
- * last such collection did not help a short time ago.
+ * Tells whether an open that was just tried should be tried again, after
+ * collecting to give back the descriptors of dead handles.
  */
 NOCT_DLL
-void
-rt_gc_reclaim_natives(
+bool
+rt_gc_retry_open(
 	struct rt_env *env,
-	bool is_silent)
+	struct rt_gc_reclaim *reclaim,
+	bool is_silent,
+	bool is_at_limit)
 {
 	uint64_t start_time;
 	uint64_t end_time;
 	uint64_t resume_time;
+	uint64_t pause_time;
 	bool has_raised;
 	bool may_skip;
+	bool is_spent;
 
 	assert(env != NULL);
+	assert(reclaim != NULL);
+
+	/* The open succeeded, or failed for a reason that no collection helps. */
+	if (!is_at_limit) {
+		if (reclaim->count == 0)
+			return false;
+
+		/*
+		 * The collections freed a descriptor, so the next open need not
+		 * wait, even when this one found no file to open.
+		 */
+		HEAP_LOCK(env);
+		env->vm->gc.reclaim_resume_time = 0;
+		env->vm->gc.reclaim_has_raised = false;
+		HEAP_UNLOCK(env);
+		return false;
+	}
 
 	/* Notes when this request arrived. */
 	start_time = rt_gc_read_clock();
 
-	/* Reads the state that the last useless collection left. */
+	/* Stops after the most collections, or the most time, for one open. */
+	is_spent = false;
+	if (reclaim->count >= RECLAIM_COUNT_MAX)
+		is_spent = true;
+	if (reclaim->elapsed >= RECLAIM_TIME_MAX)
+		is_spent = true;
+	if (is_spent) {
+		/*
+		 * The collections did not help.  Only now is that known, so
+		 * another thread does not give up while they still ran.
+		 */
+		pause_time = reclaim->elapsed;
+		if (pause_time > RECLAIM_TIME_MAX)
+			pause_time = RECLAIM_TIME_MAX;
+		HEAP_LOCK(env);
+		if (start_time != 0)
+			env->vm->gc.reclaim_resume_time = start_time + pause_time;
+		if (!is_silent)
+			env->vm->gc.reclaim_has_raised = true;
+		HEAP_UNLOCK(env);
+		return false;
+	}
+
+	/* Reads the state that the last useless collections left. */
 	HEAP_LOCK(env);
 	resume_time = env->vm->gc.reclaim_resume_time;
 	has_raised = env->vm->gc.reclaim_has_raised;
@@ -1125,10 +1188,13 @@ rt_gc_reclaim_natives(
 	if (has_raised)
 		may_skip = true;
 
-	/* Skips the collection while the pause lasts. */
+	/*
+	 * Gives up while the pause lasts, without another try.  No collection
+	 * can run between the last try and here, so it would find nothing new.
+	 */
 	if (may_skip && start_time != 0) {
 		if (start_time < resume_time)
-			return;
+			return false;
 	}
 
 	/*
@@ -1138,37 +1204,14 @@ rt_gc_reclaim_natives(
 	rt_gc_level2_gc(env);
 	(void)rt_gc_young_gc(env);
 
-	/* Notes when the collections finished. */
+	/* Adds the time of the collections, when the clock can be read. */
 	end_time = rt_gc_read_clock();
-
-	/*
-	 * Pauses for as long as the collections took.  Writing this only now
-	 * keeps another thread that failed at the same time from skipping
-	 * while they were still running.
-	 */
-	HEAP_LOCK(env);
 	if (start_time != 0 && end_time != 0)
-		env->vm->gc.reclaim_resume_time = end_time + (end_time - start_time);
-	if (!is_silent)
-		env->vm->gc.reclaim_has_raised = true;
-	HEAP_UNLOCK(env);
-}
+		reclaim->elapsed += end_time - start_time;
+	reclaim->count++;
 
-/*
- * Forgets the pause, because the last collection gave something back.
- */
-NOCT_DLL
-void
-rt_gc_end_reclaim_delay(
-	struct rt_env *env)
-{
-	assert(env != NULL);
-
-	/* Clears the pause and the reported failure together. */
-	HEAP_LOCK(env);
-	env->vm->gc.reclaim_resume_time = 0;
-	env->vm->gc.reclaim_has_raised = false;
-	HEAP_UNLOCK(env);
+	/* Succeeded: the open is worth another try. */
+	return true;
 }
 
 /*
@@ -1239,9 +1282,14 @@ rt_gc_read_clock(void)
 	uint64_t seconds;
 	uint64_t rest;
 
-	/* Reads the processor time, the only portable clock left. */
+	/*
+	 * Reads the processor time, the only portable clock left.  A clock
+	 * that failed or wrapped below zero is not used.
+	 */
 	ticks = clock();
 	if (ticks == (clock_t)-1)
+		return 0;
+	if (ticks < 0)
 		return 0;
 
 	/* Converts in two parts, so that the product does not overflow. */

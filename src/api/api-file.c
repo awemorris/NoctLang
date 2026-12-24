@@ -868,7 +868,7 @@ static bool cfunc_FileUtil_mmap64(NoctEnv *env);
 static bool cfunc_FileUtil_mflush(NoctEnv *env);
 static bool cfunc_FileUtil_munmap(NoctEnv *env);
 static bool (*file_cfunc_for_id(enum file_cfunc_id id))(NoctEnv *env);
-static bool file_reclaim_after_limit(NoctEnv *env, NoctValue *path, const char **path_s, bool is_silent);
+static bool file_should_reopen(NoctEnv *env, NoctValue *path, const char **path_s, bool is_silent, struct rt_gc_reclaim *reclaim, bool is_open);
 static FILE *file_open_stream(NoctEnv *env, NoctValue *path, const char **path_s, const char *mode, bool is_silent);
 static void file_open_failure(NoctEnv *env, NoctValue *ret, struct file_open_state *state);
 static void file_name_list_cleanup(struct file_name_list *list);
@@ -1524,7 +1524,7 @@ fileutil_mmap_pinned(
 	long page_size;
 	struct stat st;
 	int prot;
-	int first_error;
+	struct rt_gc_reclaim reclaim;
 	off_t os_offset;
 #elif defined(NOCT_TARGET_WINDOWS)
 	SYSTEM_INFO system_info;
@@ -1633,17 +1633,13 @@ fileutil_mmap_pinned(
 	}
 
 	/* Opens the source file with the requested access. */
-	work.fd = open(path_s, allow_write ? O_RDWR : O_RDONLY);
-	if (work.fd < 0) {
+	memset(&reclaim, 0, sizeof(reclaim));
+	for (;;) {
+		work.fd = open(path_s, allow_write ? O_RDWR : O_RDONLY);
+
 		/* Collects dead handles at the limit of open files. */
-		if (file_reclaim_after_limit(env, path, &path_s, false)) {
-			first_error = errno;
-			work.fd = open(path_s, allow_write ? O_RDWR : O_RDONLY);
-			if (work.fd >= 0)
-				rt_gc_end_reclaim_delay(env);
-			else
-				errno = first_error;
-		}
+		if (!file_should_reopen(env, path, &path_s, false, &reclaim, work.fd >= 0))
+			break;
 	}
 	if (work.fd < 0) {
 		noct_error(env, N_TR("Cannot open file %s for mapping: %s"), path_s, strerror(errno));
@@ -2080,54 +2076,58 @@ file_finalizer(
 }
 
 /*
- * Collects dead handles after an open failed because too many files are
- * open.  Returns true when the caller should try the open once more, with
- * *path_s read again and errno still that of the failed open.  is_silent is
- * true when the caller reports no error for the failure.
+ * Called after every try to open, with is_open telling whether it succeeded.
+ * Returns true when the open should be tried again, because dead handles have
+ * been collected at the limit of open files; *path_s is then read again.
+ * errno is left as the try set it.  is_silent is true when the caller reports
+ * no error for a failure.
  */
 static bool
-file_reclaim_after_limit(
+file_should_reopen(
 	NoctEnv *env,
 	NoctValue *path,
 	const char **path_s,
-	bool is_silent)
+	bool is_silent,
+	struct rt_gc_reclaim *reclaim,
+	bool is_open)
 {
-	int first_error;
+	int try_error;
 	bool is_at_limit;
+	bool should_retry;
 
-	/* Keeps the error of the open, which the collections can overwrite. */
-	first_error = errno;
+	/* Keeps the error of this try, which the collections can overwrite. */
+	try_error = errno;
 
 	/* Only a limit of open files can be helped by collecting. */
 	is_at_limit = false;
+	if (!is_open) {
 #if defined(EMFILE)
-	if (first_error == EMFILE)
-		is_at_limit = true;
+		if (try_error == EMFILE)
+			is_at_limit = true;
 #endif
 #if defined(ENFILE)
-	if (first_error == ENFILE)
-		is_at_limit = true;
+		if (try_error == ENFILE)
+			is_at_limit = true;
 #endif
-	if (!is_at_limit)
-		return false;
+	}
 
 	/* Lets the finalizers close what nothing refers to any more. */
-	rt_gc_reclaim_natives(env, is_silent);
+	should_retry = rt_gc_retry_open(env, reclaim, is_silent, is_at_limit);
 
 	/* Reads the path again, which the collections can have moved. */
-	*path_s = path->val.str->data;
+	if (should_retry)
+		*path_s = path->val.str->data;
 
-	/* Gives the caller the error of the open. */
-	errno = first_error;
+	/* Gives the caller the error of the try. */
+	errno = try_error;
 
-	/* Succeeded: the open is worth one more try. */
-	return true;
+	return should_retry;
 }
 
 /*
- * Opens a stream like fopen(), and collects dead handles and tries once more
- * when too many files are open.  mode must not point into the heap.  Returns
- * NULL with errno of the first failure when the file cannot be opened.
+ * Opens a stream like fopen(), and collects dead handles and tries again when
+ * too many files are open.  mode must not point into the heap.  Returns NULL
+ * with errno of the last try when the file cannot be opened.
  */
 static FILE *
 file_open_stream(
@@ -2137,32 +2137,20 @@ file_open_stream(
 	const char *mode,
 	bool is_silent)
 {
+	struct rt_gc_reclaim reclaim;
 	FILE *file;
-	int first_error;
 
-	/* Opens without a collection in the ordinary case. */
-	file = fopen(*path_s, mode);
-	if (file != NULL)
-		return file;
+	/* Nothing has been collected for this open yet. */
+	memset(&reclaim, 0, sizeof(reclaim));
 
-	/* Reports the failure unless a collection can help. */
-	if (!file_reclaim_after_limit(env, path, path_s, is_silent))
-		return NULL;
-
-	/* Keeps the first error across the second try. */
-	first_error = errno;
-
-	/* Tries once more. */
-	file = fopen(*path_s, mode);
-	if (file == NULL) {
-		errno = first_error;
-		return NULL;
+	/* Tries until it opens, or collecting cannot help any more. */
+	for (;;) {
+		file = fopen(*path_s, mode);
+		if (!file_should_reopen(env, path, path_s, is_silent, &reclaim, file != NULL))
+			break;
 	}
 
-	/* The collection helped, so the next one need not wait. */
-	rt_gc_end_reclaim_delay(env);
-
-	/* Succeeded: the stream is open. */
+	/* The stream, or NULL when the file cannot be opened. */
 	return file;
 }
 
@@ -3040,7 +3028,7 @@ cfunc_FileUtil_listDirectory(
 	size_t allocation;
 	size_t name_length;
 	int stat_result;
-	int first_error;
+	struct rt_gc_reclaim reclaim;
 	bool omit_entry;
 #endif
 
@@ -3071,17 +3059,13 @@ cfunc_FileUtil_listDirectory(
 #if defined(NOCT_TARGET_POSIX)
 	/* Enumerates an accessible POSIX directory. */
 	allocation = 0;
-	list.dir = opendir(path_s);
-	if (list.dir == NULL) {
+	memset(&reclaim, 0, sizeof(reclaim));
+	for (;;) {
+		list.dir = opendir(path_s);
+
 		/* Collects dead handles at the limit of open files. */
-		if (file_reclaim_after_limit(env, &path, &path_s, true)) {
-			first_error = errno;
-			list.dir = opendir(path_s);
-			if (list.dir != NULL)
-				rt_gc_end_reclaim_delay(env);
-			else
-				errno = first_error;
-		}
+		if (!file_should_reopen(env, &path, &path_s, true, &reclaim, list.dir != NULL))
+			break;
 	}
 	if (list.dir != NULL) {
 		/* Reads entries until the directory is exhausted. */
