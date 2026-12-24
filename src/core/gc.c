@@ -105,8 +105,18 @@
 #define SUPERSEDED_WORK_MIN	4096
 #endif
 
-/* Number of container slots that cost an old collection as much as one visit. */
+/*
+ * Numbers of container slots that cost an old collection as much as one visit
+ * to an object.
+ *
+ * The mark reads the type of every slot.  A slot that refers to an object also
+ * goes through the worklist, and the mark reads the header behind it, so it
+ * costs more.  Both values come from the run time of programs that hold large
+ * arrays of integers or of references.  They need not be exact, because they
+ * only move the start of an old collection.
+ */
 #define SLOTS_PER_VISIT		16
+#define REF_SLOTS_PER_VISIT	4
 
 /*
  * Number of slots that the worklist of the young collection may hold.  A
@@ -127,6 +137,25 @@
 	} while (0)
 #else
 #define CHECK_HEAP(env, when)	do {} while (0)
+#endif
+
+/*
+ * Notes the work for superseded objects at the start of a young collection,
+ * and the copies made for them, in a build that checks the count.
+ */
+#if defined(NOCT_USE_GC_CHECK)
+#define CHECK_WORK_START(env)							\
+	do {									\
+		(env)->vm->gc.check_work_start = (env)->vm->gc.superseded_work;	\
+		(env)->vm->gc.check_work_copied = 0;				\
+	} while (0)
+#define CHECK_WORK_COPIED(env, count)						\
+	do {									\
+		(env)->vm->gc.check_work_copied += (count);			\
+	} while (0)
+#else
+#define CHECK_WORK_START(env)		do {} while (0)
+#define CHECK_WORK_COPIED(env, count)	do {} while (0)
 #endif
 
 /*
@@ -2026,6 +2055,7 @@ rt_gc_young_gc_body(
 	tenure_end = env->vm->gc.tenure_list;
 	env->vm->gc.work_overflow = false;
 	env->vm->gc.copied_count = 0;
+	CHECK_WORK_START(env);
 
 	/*
 	 * Mark and Copy objects.
@@ -2079,9 +2109,15 @@ rt_gc_young_gc_body(
 		copied_count = env->vm->gc.copied_count;
 		rt_gc_scan_container(env, obj);
 
-		/* Counts the copies that only a superseded object may keep. */
-		if (rt_gc_is_superseded(obj))
+		/*
+		 * Counts the copies made for a superseded object.  A live
+		 * owner may reach some of them, too, and the old collection
+		 * then only runs a little earlier.
+		 */
+		if (rt_gc_is_superseded(obj)) {
 			env->vm->gc.superseded_work += env->vm->gc.copied_count - copied_count;
+			CHECK_WORK_COPIED(env, env->vm->gc.copied_count - copied_count);
+		}
 
 		obj = next;
 	}
@@ -2255,7 +2291,8 @@ rt_gc_superseded_work_max(
  *
  * The mark also looks at every slot of a container.  A large container would
  * otherwise count as little as a string, and the old collections would run far
- * too often.
+ * too often.  The additional cost of the slots that refer to an object is not
+ * included, because the mark counts them for the whole heap.
  */
 static size_t
 rt_gc_get_mark_cost(
@@ -2462,6 +2499,9 @@ rt_gc_work_push(
 	}
 
 	gc->work[gc->work_top++] = slot;
+
+	/* Counts the reference as a part of the cost of this mark. */
+	gc->marked_ref_count++;
 
 	/* Succeeded: the slot is queued for traversal. */
 	return true;
@@ -3113,11 +3153,14 @@ rt_gc_old_gc_body(
 	int sp;
 
 	/*
-	 * Starts to count the visits to superseded objects again.  This holds
+	 * Starts to count the work for superseded objects again.  This holds
 	 * for a mark that is given up, too, or each of the next young
 	 * collections would try it again.
 	 */
 	env->vm->gc.superseded_work = 0;
+
+	/* Starts to count the references again.  A mark that was given up leaves some. */
+	env->vm->gc.marked_ref_count = 0;
 
 	/*
 	 * Clear marks.
@@ -3200,8 +3243,8 @@ rt_gc_old_gc_body(
 	 * Skipping a whole old-GC cycle merely delays reclamation.
 	 */
 
-	/* Frees all unmarked tenure objects, and adds up the cost of the rest. */
-	live_cost = 0;
+	/* Frees all unmarked tenure objects, and adds up the cost of the mark. */
+	live_cost = env->vm->gc.marked_ref_count / REF_SLOTS_PER_VISIT;
 	obj = env->vm->gc.tenure_list;
 	while (obj != NULL) {
 		next_obj = obj->next;
@@ -3971,7 +4014,7 @@ rt_gc_check_heap(
 }
 
 /*
- * Checks the number of visits to superseded objects.
+ * Checks the count of the work for superseded objects.
  *
  * A mistake there leaves every value right.  The program only becomes slow,
  * by long chains or by an old collection at every young one.
@@ -3982,20 +4025,26 @@ rt_gc_check_superseded_work(
 {
 	const struct rt_gc_info *gc;
 	size_t work;
+	size_t expected_work;
 
 	gc = &check->env->vm->gc;
 	work = gc->superseded_work;
 
 	/* Checks that the old collection started the count again. */
 	if (check->when == GC_CHECK_AFTER_OLD && work != 0)
-		rt_gc_check_fail(check, "visits are not cleared", NULL, "superseded_work", work, NULL);
+		rt_gc_check_fail(check, "work for superseded objects is not cleared", NULL, "superseded_work", work, NULL);
 
-	/* Checks the count at the start of the young collection. */
+	/*
+	 * Checks that the young collection started within the limit, and added
+	 * one visit for each superseded object and the copies made for them.
+	 */
 	if (check->when == GC_CHECK_AFTER_YOUNG) {
-		if (work < check->superseded_count)
-			rt_gc_check_fail(check, "visits are not counted", NULL, "superseded_work", work, NULL);
-		if (work > rt_gc_superseded_work_max(check->env) + check->superseded_count + gc->copied_count)
-			rt_gc_check_fail(check, "old collection is overdue", NULL, "superseded_work", work, NULL);
+		if (gc->check_work_start > rt_gc_superseded_work_max(check->env))
+			rt_gc_check_fail(check, "old collection is overdue", NULL, "superseded_work", gc->check_work_start, NULL);
+
+		expected_work = gc->check_work_start + check->superseded_count + gc->check_work_copied;
+		if (work != expected_work)
+			rt_gc_check_fail(check, "visits and copies for superseded objects are not counted", NULL, "superseded_work", work, NULL);
 	}
 }
 
