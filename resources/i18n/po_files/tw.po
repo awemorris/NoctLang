@@ -864,6 +864,9 @@ msgstr "錯誤：無法組譯應用程式記錄。\n"
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "錯誤：無法準備應用程式模組 %s。\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "錯誤：無法從位元組碼中移除來源路徑。\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "錯誤：應用程式在位元組 %lu 處無效：%s\n"
 

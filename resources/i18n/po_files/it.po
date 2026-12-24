@@ -864,6 +864,9 @@ msgstr "Errore: impossibile assemblare i record dell’applicazione.\n"
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "Errore: impossibile preparare il modulo dell’applicazione %s.\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "Errore: impossibile rimuovere il percorso sorgente dal bytecode.\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "Errore: applicazione non valida al byte %lu: %s\n"
 

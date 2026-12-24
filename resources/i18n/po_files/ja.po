@@ -864,6 +864,9 @@ msgstr "エラー: アプリケーションレコードをアセンブルでき�
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "エラー: アプリケーションモジュール %s を準備できません。\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "エラー: バイトコードからソースのパスを取り除けません。\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "エラー: バイト %lu に無効なアプリケーションがあります: %s\n"
 

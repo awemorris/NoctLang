@@ -7206,6 +7206,31 @@ noct_gettext(
 		return "Error: Cannot prepare application module %s.\n";
 	}
 
+	/* Matches message "Error: Cannot remove the source path from bytecode.\n". */
+	if (strcmp(msg, "Error: Cannot remove the source path from bytecode.\n") == 0) {
+		if (strncmp(lang_code, "en", 2) == 0)
+			return "Error: Cannot remove the source path from bytecode.\n";
+		if (strncmp(lang_code, "es", 2) == 0)
+			return "Error: No se puede quitar la ruta de origen del bytecode.\n";
+		if (strncmp(lang_code, "fr", 2) == 0)
+			return "Erreur : impossible de retirer le chemin source du bytecode.\n";
+		if (strncmp(lang_code, "de", 2) == 0)
+			return "Fehler: Der Quellpfad kann nicht aus dem Bytecode entfernt werden.\n";
+		if (strncmp(lang_code, "it", 2) == 0)
+			return "Errore: impossibile rimuovere il percorso sorgente dal bytecode.\n";
+		if (strncmp(lang_code, "el", 2) == 0)
+			return "Σφάλμα: δεν είναι δυνατή η αφαίρεση της διαδρομής πηγής από τον bytecode.\n";
+		if (strncmp(lang_code, "ru", 2) == 0)
+			return "Ошибка: не удаётся удалить путь к исходному файлу из байт-кода.\n";
+		if (strncmp(lang_code, "zh", 2) == 0)
+			return "错误：无法从字节码中移除源路径。\n";
+		if (strncmp(lang_code, "tw", 2) == 0)
+			return "錯誤：無法從位元組碼中移除來源路徑。\n";
+		if (strncmp(lang_code, "ja", 2) == 0)
+			return "エラー: バイトコードからソースのパスを取り除けません。\n";
+		return "Error: Cannot remove the source path from bytecode.\n";
+	}
+
 	/* Matches message "Error: Invalid application at byte %lu: %s\n". */
 	if (strcmp(msg, "Error: Invalid application at byte %lu: %s\n") == 0) {
 		if (strncmp(lang_code, "en", 2) == 0)

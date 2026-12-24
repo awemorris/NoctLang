@@ -864,6 +864,9 @@ msgstr "Fehler: Anwendungsdatensätze können nicht assembliert werden.\n"
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "Fehler: Anwendungsmodul %s kann nicht vorbereitet werden.\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "Fehler: Der Quellpfad kann nicht aus dem Bytecode entfernt werden.\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "Fehler: Ungültige Anwendung bei Byte %lu: %s\n"
 

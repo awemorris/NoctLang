@@ -3442,6 +3442,18 @@ zh:错误：无法准备应用程序模块 %s。\n
 tw:錯誤：無法準備應用程式模組 %s。\n
 ja:エラー: アプリケーションモジュール %s を準備できません。\n
 ---
+ID:Error: Cannot remove the source path from bytecode.\n
+en:Error: Cannot remove the source path from bytecode.\n
+es:Error: No se puede quitar la ruta de origen del bytecode.\n
+fr:Erreur : impossible de retirer le chemin source du bytecode.\n
+de:Fehler: Der Quellpfad kann nicht aus dem Bytecode entfernt werden.\n
+it:Errore: impossibile rimuovere il percorso sorgente dal bytecode.\n
+el:Σφάλμα: δεν είναι δυνατή η αφαίρεση της διαδρομής πηγής από τον bytecode.\n
+ru:Ошибка: не удаётся удалить путь к исходному файлу из байт-кода.\n
+zh:错误：无法从字节码中移除源路径。\n
+tw:錯誤：無法從位元組碼中移除來源路徑。\n
+ja:エラー: バイトコードからソースのパスを取り除けません。\n
+---
 ID:Error: Invalid application at byte %lu: %s\n
 en:Error: Invalid application at byte %lu: %s\n
 es:Error: Aplicación no válida en el byte %lu: %s\n

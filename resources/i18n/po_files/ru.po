@@ -864,6 +864,9 @@ msgstr "Ошибка: не удалось собрать записи прило
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "Ошибка: не удалось подготовить модуль приложения %s.\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "Ошибка: не удаётся удалить путь к исходному файлу из байт-кода.\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "Ошибка: недопустимое приложение в байте %lu: %s\n"
 

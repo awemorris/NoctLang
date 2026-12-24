@@ -864,6 +864,9 @@ msgstr "错误：无法汇编应用程序记录。\n"
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "错误：无法准备应用程序模块 %s。\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "错误：无法从字节码中移除源路径。\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "错误：应用程序在字节 %lu 处无效：%s\n"
 

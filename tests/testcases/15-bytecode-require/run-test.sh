@@ -109,6 +109,69 @@ cp "$SUITE_DIR/static.noct" "$TMP/static/static.noct"
 diff -u "$SUITE_DIR/static.noct.out" \
 	"$TMP/static/static.out"
 
+# Package bytecode whose link names carry a source path that cannot be kept.
+# The application must run like the source and must not contain the path.
+APP_PATH=$TMP/app-path
+cp -R "$SUITE_DIR/app-path" "$APP_PATH"
+mkdir "$APP_PATH/run"
+
+hex_of() {
+	printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'
+}
+
+# Compiles one module by the given path, packages it, and compares both runs.
+check_path_app() {
+	name=$1
+	given=$2
+	(
+		cd "$APP_PATH/run"
+		"$NOCT" -j0 "$given" > "$name.source.out"
+		"$NOCT" --compile "$given"
+		"$NOCT" --compile --app "$name.nap" "$APP_PATH/$name.nbc"
+		"$NOCT" -j0 "$name.nap" > "$name.interpreter.out"
+		"$NOCT" -j "$name.nap" > "$name.jit.out"
+	)
+	diff -u "$APP_PATH/run/$name.source.out" "$APP_PATH/run/$name.interpreter.out"
+	diff -u "$APP_PATH/run/$name.source.out" "$APP_PATH/run/$name.jit.out"
+}
+
+check_no_path() {
+	if grep -a -F -e "$2" -e "$(hex_of "$2")" "$1" >/dev/null; then
+		echo "application keeps the source path $2" >&2
+		exit 1
+	fi
+}
+
+check_path_app links ../links.noct
+check_no_path "$APP_PATH/run/links.nap" ../links.noct
+check_path_app anonymous ../anonymous.noct
+check_no_path "$APP_PATH/run/anonymous.nap" ../anonymous.noct
+check_path_app anonymous "$APP_PATH/anonymous.noct"
+check_no_path "$APP_PATH/run/anonymous.nap" "$APP_PATH/anonymous.noct"
+
+# A string of the program that spells a link name keeps its value.
+check_path_app values ../values.noct
+grep -x -F '$anon.../values.noct.0' "$APP_PATH/run/values.jit.out" >/dev/null
+
+# Two modules with a static of the same name must not share it.  The paths
+# have the same length, so only the module number tells the new names apart.
+mkdir "$APP_PATH/modules"
+for name in first other; do
+	mkdir -p "$APP_PATH/$name-dir/run"
+	sed "s/NAME/get_$name/" "$APP_PATH/shared.noct" > "$APP_PATH/$name-dir/$name.noct"
+	(cd "$APP_PATH/$name-dir/run" && "$NOCT" --compile "../$name.noct")
+	cp "$APP_PATH/$name-dir/$name.nbc" "$APP_PATH/modules/$name.nbc"
+done
+"$NOCT" --compile --app --path="$APP_PATH/modules" \
+	"$APP_PATH/run/shared.nap" "$APP_PATH/main.noct"
+check_no_path "$APP_PATH/run/shared.nap" ../first.noct
+check_no_path "$APP_PATH/run/shared.nap" ../other.noct
+printf '2\n3\n2\n' > "$APP_PATH/run/shared.expected"
+for jit in -j0 -j; do
+	"$NOCT" "$jit" "$APP_PATH/run/shared.nap" > "$APP_PATH/run/shared.out"
+	diff -u "$APP_PATH/run/shared.expected" "$APP_PATH/run/shared.out"
+done
+
 # Compile mode must recognize and explicitly reject accelerator selection.
 if "$NOCT" --compile --gpu "$TMP/require/main.noct" \
 	> "$TMP/gpu.log" 2>&1; then

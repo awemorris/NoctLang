@@ -864,6 +864,9 @@ msgstr "Σφάλμα: Δεν είναι δυνατή η συναρμολόγησ
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "Σφάλμα: Δεν είναι δυνατή η προετοιμασία της μονάδας εφαρμογής %s.\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "Σφάλμα: δεν είναι δυνατή η αφαίρεση της διαδρομής πηγής από τον bytecode.\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "Σφάλμα: Μη έγκυρη εφαρμογή στο byte %lu: %s\n"
 

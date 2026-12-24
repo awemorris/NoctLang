@@ -864,6 +864,9 @@ msgstr "Error: No se pueden ensamblar los registros de la aplicación.\n"
 msgid "Error: Cannot prepare application module %s.\n"
 msgstr "Error: No se puede preparar el módulo de aplicación %s.\n"
 
+msgid "Error: Cannot remove the source path from bytecode.\n"
+msgstr "Error: No se puede quitar la ruta de origen del bytecode.\n"
+
 msgid "Error: Invalid application at byte %lu: %s\n"
 msgstr "Error: Aplicación no válida en el byte %lu: %s\n"
 
