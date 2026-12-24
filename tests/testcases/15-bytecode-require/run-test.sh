@@ -149,28 +149,74 @@ check_no_path "$APP_PATH/run/anonymous.nap" ../anonymous.noct
 check_path_app anonymous "$APP_PATH/anonymous.noct"
 check_no_path "$APP_PATH/run/anonymous.nap" "$APP_PATH/anonymous.noct"
 
+# A static declaration is accepted with any spelling of the source path: an
+# absolute one, and one that starts with a Windows drive letter.
+check_path_app links "$APP_PATH/links.noct"
+check_no_path "$APP_PATH/run/links.nap" "$APP_PATH/links.noct"
+DRIVE_PATH='C:\d\x.noct'
+cp "$APP_PATH/links.noct" "$APP_PATH/run/$DRIVE_PATH"
+(
+	cd "$APP_PATH/run"
+	"$NOCT" --compile "$DRIVE_PATH"
+	"$NOCT" --compile --app drive.nap 'C:\d\x.nbc'
+	"$NOCT" -j0 drive.nap > drive.out
+)
+diff -u "$APP_PATH/run/links.source.out" "$APP_PATH/run/drive.out"
+check_no_path "$APP_PATH/run/drive.nap" "$DRIVE_PATH"
+
+# Translation to C accepts a static declaration in a file named by an
+# absolute path.
+"$NOCT" --ansic "$APP_PATH/run/links.c" "$APP_PATH/links.noct"
+# shellcheck disable=SC2086
+"$CC" $CPPFLAGS -I"$REPOSITORY_ROOT/include" \
+	"$CASE_DIR/ctrans-test.c" "$APP_PATH/run/links.c" \
+	"$BUILD_DIR/libnoctapi.a" "$BUILD_DIR/libnoct.a" $SYSTEM_LIBS \
+	-o "$APP_PATH/run/links-c"
+"$APP_PATH/run/links-c" > "$APP_PATH/run/links-c.out"
+diff -u "$APP_PATH/run/links.source.out" "$APP_PATH/run/links-c.out"
+
 # A string of the program that spells a link name keeps its value.
 check_path_app values ../values.noct
 grep -x -F '$anon.../values.noct.0' "$APP_PATH/run/values.jit.out" >/dev/null
 
 # Two modules with a static of the same name must not share it.  The paths
 # have the same length, so only the module number tells the new names apart.
-mkdir "$APP_PATH/modules"
-for name in first other; do
-	mkdir -p "$APP_PATH/$name-dir/run"
-	sed "s/NAME/get_$name/" "$APP_PATH/shared.noct" > "$APP_PATH/$name-dir/$name.noct"
-	(cd "$APP_PATH/$name-dir/run" && "$NOCT" --compile "../$name.noct")
-	cp "$APP_PATH/$name-dir/$name.nbc" "$APP_PATH/modules/$name.nbc"
-done
-"$NOCT" --compile --app --path="$APP_PATH/modules" \
-	"$APP_PATH/run/shared.nap" "$APP_PATH/main.noct"
-check_no_path "$APP_PATH/run/shared.nap" ../first.noct
-check_no_path "$APP_PATH/run/shared.nap" ../other.noct
-printf '2\n3\n2\n' > "$APP_PATH/run/shared.expected"
-for jit in -j0 -j; do
-	"$NOCT" "$jit" "$APP_PATH/run/shared.nap" > "$APP_PATH/run/shared.out"
-	diff -u "$APP_PATH/run/shared.expected" "$APP_PATH/run/shared.out"
-done
+check_shared_app() {
+	kind=$1
+	modules=$APP_PATH/$kind/modules
+	mkdir -p "$modules" "$APP_PATH/$kind/run"
+	for name in first other; do
+		mkdir -p "$APP_PATH/$kind/$name-dir/run"
+		sed "s/NAME/get_$name/" "$APP_PATH/shared.noct" \
+			> "$APP_PATH/$kind/$name-dir/$name.noct"
+		if [ "$kind" = relative ]; then
+			given=../$name.noct
+		else
+			given=$APP_PATH/$kind/$name-dir/$name.noct
+		fi
+		(cd "$APP_PATH/$kind/$name-dir/run" && "$NOCT" --compile "$given")
+		cp "$APP_PATH/$kind/$name-dir/$name.nbc" "$modules/$name.nbc"
+	done
+	"$NOCT" --compile --app --path="$modules" \
+		"$APP_PATH/$kind/run/shared.nap" "$APP_PATH/main.noct"
+	for name in first other; do
+		if [ "$kind" = relative ]; then
+			given=../$name.noct
+		else
+			given=$APP_PATH/$kind/$name-dir/$name.noct
+		fi
+		check_no_path "$APP_PATH/$kind/run/shared.nap" "$given"
+	done
+	for jit in -j0 -j; do
+		"$NOCT" "$jit" "$APP_PATH/$kind/run/shared.nap" \
+			> "$APP_PATH/$kind/run/shared.out"
+		diff -u "$APP_PATH/shared.expected" "$APP_PATH/$kind/run/shared.out"
+	done
+}
+
+printf '2\n3\n2\n' > "$APP_PATH/shared.expected"
+check_shared_app relative
+check_shared_app absolute
 
 # Compile mode must recognize and explicitly reject accelerator selection.
 if "$NOCT" --compile --gpu "$TMP/require/main.noct" \

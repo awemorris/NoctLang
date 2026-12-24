@@ -24481,31 +24481,6 @@ noct_gettext(
 		return "sparse runtime argument namespace";
 	}
 
-	/* Matches message "static declarations require a relative source path.". */
-	if (strcmp(msg, "static declarations require a relative source path.") == 0) {
-		if (strncmp(lang_code, "en", 2) == 0)
-			return "static declarations require a relative source path.";
-		if (strncmp(lang_code, "es", 2) == 0)
-			return "Las declaraciones static requieren una ruta de código fuente relativa.";
-		if (strncmp(lang_code, "fr", 2) == 0)
-			return "Les déclarations static exigent un chemin de code source relatif.";
-		if (strncmp(lang_code, "de", 2) == 0)
-			return "static-Deklarationen erfordern einen relativen Quellcodepfad.";
-		if (strncmp(lang_code, "it", 2) == 0)
-			return "Le dichiarazioni static richiedono un percorso del codice sorgente relativo.";
-		if (strncmp(lang_code, "el", 2) == 0)
-			return "Οι δηλώσεις static απαιτούν σχετική διαδρομή πηγαίου κώδικα.";
-		if (strncmp(lang_code, "ru", 2) == 0)
-			return "Объявления static требуют относительный путь к исходному коду.";
-		if (strncmp(lang_code, "zh", 2) == 0)
-			return "static 声明需要相对源代码路径。";
-		if (strncmp(lang_code, "tw", 2) == 0)
-			return "static 宣告需要相對原始碼路徑。";
-		if (strncmp(lang_code, "ja", 2) == 0)
-			return "static宣言には相対ソースコードパスが必要です。";
-		return "static declarations require a relative source path.";
-	}
-
 	/* Matches message "the Direct3D 12 device was removed". */
 	if (strcmp(msg, "the Direct3D 12 device was removed") == 0) {
 		if (strncmp(lang_code, "en", 2) == 0)

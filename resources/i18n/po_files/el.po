@@ -2937,9 +2937,6 @@ msgstr "υπέρβαση ορίου εκφράσεων μεγέθους"
 msgid "sparse runtime argument namespace"
 msgstr "αραιός χώρος ονομάτων ορισμάτων περιβάλλοντος εκτέλεσης"
 
-msgid "static declarations require a relative source path."
-msgstr "Οι δηλώσεις static απαιτούν σχετική διαδρομή πηγαίου κώδικα."
-
 msgid "the Direct3D 12 device was removed"
 msgstr "η συσκευή Direct3D 12 αφαιρέθηκε"
 

@@ -2937,9 +2937,6 @@ msgstr "超出大小運算式限制"
 msgid "sparse runtime argument namespace"
 msgstr "稀疏的執行階段環境引數命名空間"
 
-msgid "static declarations require a relative source path."
-msgstr "static 宣告需要相對原始碼路徑。"
-
 msgid "the Direct3D 12 device was removed"
 msgstr "Direct3D 12 裝置已移除"
 

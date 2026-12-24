@@ -2937,9 +2937,6 @@ msgstr "limite d’expressions de taille dépassée"
 msgid "sparse runtime argument namespace"
 msgstr "espace de noms d’arguments de l’environnement d’exécution clairsemé"
 
-msgid "static declarations require a relative source path."
-msgstr "Les déclarations static exigent un chemin de code source relatif."
-
 msgid "the Direct3D 12 device was removed"
 msgstr "le périphérique Direct3D 12 a été supprimé"
 

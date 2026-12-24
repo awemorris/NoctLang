@@ -11734,18 +11734,6 @@ zh:稀疏的运行时环境实参命名空间
 tw:稀疏的執行階段環境引數命名空間
 ja:実行環境引数の名前空間が疎です
 ---
-ID:static declarations require a relative source path.
-en:static declarations require a relative source path.
-es:Las declaraciones static requieren una ruta de código fuente relativa.
-fr:Les déclarations static exigent un chemin de code source relatif.
-de:static-Deklarationen erfordern einen relativen Quellcodepfad.
-it:Le dichiarazioni static richiedono un percorso del codice sorgente relativo.
-el:Οι δηλώσεις static απαιτούν σχετική διαδρομή πηγαίου κώδικα.
-ru:Объявления static требуют относительный путь к исходному коду.
-zh:static 声明需要相对源代码路径。
-tw:static 宣告需要相對原始碼路徑。
-ja:static宣言には相対ソースコードパスが必要です。
----
 ID:the Direct3D 12 device was removed
 en:the Direct3D 12 device was removed
 es:el dispositivo Direct3D 12 se eliminó

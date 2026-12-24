@@ -2937,9 +2937,6 @@ msgstr "Grenze für Größenausdrücke überschritten"
 msgid "sparse runtime argument namespace"
 msgstr "lückenhafter Namensraum für Laufzeitargumente"
 
-msgid "static declarations require a relative source path."
-msgstr "static-Deklarationen erfordern einen relativen Quellcodepfad."
-
 msgid "the Direct3D 12 device was removed"
 msgstr "das Direct3D 12-Gerät wurde entfernt"
 

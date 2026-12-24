@@ -2937,9 +2937,6 @@ msgstr "size expression limit exceeded"
 msgid "sparse runtime argument namespace"
 msgstr "sparse runtime argument namespace"
 
-msgid "static declarations require a relative source path."
-msgstr "static declarations require a relative source path."
-
 msgid "the Direct3D 12 device was removed"
 msgstr "the Direct3D 12 device was removed"
 

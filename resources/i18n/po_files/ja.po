@@ -2937,9 +2937,6 @@ msgstr "サイズ式の上限を超えました"
 msgid "sparse runtime argument namespace"
 msgstr "実行環境引数の名前空間が疎です"
 
-msgid "static declarations require a relative source path."
-msgstr "static宣言には相対ソースコードパスが必要です。"
-
 msgid "the Direct3D 12 device was removed"
 msgstr "Direct3D 12デバイスが削除されました"
 

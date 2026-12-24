@@ -2937,9 +2937,6 @@ msgstr "limite delle espressioni di dimensione superato"
 msgid "sparse runtime argument namespace"
 msgstr "spazio dei nomi degli argomenti dell'ambiente di esecuzione sparso"
 
-msgid "static declarations require a relative source path."
-msgstr "Le dichiarazioni static richiedono un percorso del codice sorgente relativo."
-
 msgid "the Direct3D 12 device was removed"
 msgstr "il dispositivo Direct3D 12 è stato rimosso"
 

@@ -2937,9 +2937,6 @@ msgstr "превышен предел выражений размера"
 msgid "sparse runtime argument namespace"
 msgstr "разреженное пространство имён аргументов среды выполнения"
 
-msgid "static declarations require a relative source path."
-msgstr "Объявления static требуют относительный путь к исходному коду."
-
 msgid "the Direct3D 12 device was removed"
 msgstr "устройство Direct3D 12 было удалено"
 
