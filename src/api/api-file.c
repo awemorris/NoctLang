@@ -2951,6 +2951,9 @@ cfunc_FileUtil_listDirectory(
 		return false;
 	}
 
+	/* Reads the path again, because the allocation can have moved it. */
+	path_s = path.val.str->data;
+
 #if defined(NOCT_TARGET_POSIX)
 	/* Enumerates an accessible POSIX directory. */
 	allocation = 0;
@@ -3641,6 +3644,8 @@ cfunc_FileUtil_readForEachLine(
 
 	/* Reports a stream error after exhausting buffered lines. */
 	if (ferror(file)) {
+		/* The callbacks can have moved the path. */
+		path_s = path.val.str->data;
 		noct_error(env, N_TR("Cannot read file %s."), path_s);
 		(void)fclose(file);
 		(void)noct_unpin_local(env, 4, &path, &function_value, &line, &ret);
@@ -3700,6 +3705,12 @@ cfunc_FileUtil_writeForEachLine(
 		return false;
 	}
 
+	/*
+	 * Reads the path again.  Reading an array is a safepoint in a
+	 * multithreaded build, so another thread can have moved it.
+	 */
+	path_s = path.val.str->data;
+
 	/* Opens the destination file. */
 	file = fopen(path_s, "wb");
 	if (file == NULL) {
@@ -3732,6 +3743,9 @@ cfunc_FileUtil_writeForEachLine(
 			return false;
 		}
 	}
+
+	/* Reads the path again for the errors, after the array reads. */
+	path_s = path.val.str->data;
 
 	/* Flushes the completed line sequence. */
 	if (fflush(file) != 0) {

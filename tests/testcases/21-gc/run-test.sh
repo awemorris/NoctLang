@@ -35,11 +35,18 @@ if [ -f "$build_dir/CMakeCache.txt" ]; then
     done
 fi
 
-# The finalizer case opens files.
+# The finalizer case and the moved-path cases open files.
 files=1
 if [ -f "$build_dir/CMakeCache.txt" ] &&
    ! grep -q '^NOCT_ENABLE_API_FILE:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
     files=0
+fi
+
+# The threaded moved-path case catches errors with System.pcall().
+system=1
+if [ -f "$build_dir/CMakeCache.txt" ] &&
+   ! grep -q '^NOCT_ENABLE_API_SYSTEM:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
+    system=0
 fi
 
 # A small heap moves the objects through all of the spaces early, fills the
@@ -127,6 +134,9 @@ run_cases()
         if [ "$tc" = 07-finalizer.noct ]; then
             continue
         fi
+        if [ "$files" -eq 0 ] && [ "$tc" = 16-moved-path.noct ]; then
+            continue
+        fi
         heaps=
         case "$tc" in
         12-*|13-*|14-*) heaps='default small full' ;;
@@ -171,7 +181,7 @@ run_threads()
 {
     name=$1
     steps=$2
-    sed "s/STEPS/$steps/" "$name.noct.in" > "$work/$name.noct"
+    sed "s|WORK|$work|g;s/STEPS/$steps/" "$name.noct.in" > "$work/$name.noct"
     run_case 1 "$name" "$work/$name.noct" "$name.noct.out" -j0
     run_case 2 "$name" "$work/$name.noct" "$name.noct.out" -j
     run_case 3 "$name" "$work/$name.noct" "$name.noct.out" -j -O2
@@ -181,6 +191,9 @@ if [ "$threads" -eq 1 ]; then
     run_threads 06-threads 3000
     run_threads 10-threads-resize 20000
     run_threads 11-threads-copy 2000
+    if [ "$files" -eq 1 ] && [ "$system" -eq 1 ]; then
+        run_threads 16-moved-path-threads 2000
+    fi
 fi
 
 # A handle that is not finalized keeps its file open.  The limit holds only
