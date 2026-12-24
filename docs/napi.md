@@ -315,6 +315,9 @@ This API calls a function.
 While `noct_enter_vm()` receives a function name, `noct_call()`
 receives a function object.
 
+The result of a native function that sets no return value is
+unspecified. See `noct_set_return()`.
+
 ```
 bool
 noct_call(

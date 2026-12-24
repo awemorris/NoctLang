@@ -1708,28 +1708,24 @@ lir_visit_basic_block(
 		stmt = stmt->next;
 	}
 
-	/* Gives the function a value where control falls off the end of its body. */
+	/*
+	 * A source-level fallthrough has no return statement to lower.
+	 * Give the function its implicit value only on that edge.
+	 */
 	if (block->succ != NULL &&
 	    block->succ->type == HIR_BLOCK_END &&
 	    !block->is_return_edge) {
 		ok = lir_emit_implicit_return();
 		if (!ok)
 			return false;
-	}
 
 #if defined(NOCT_USE_OPTIMIZER)
-	/*
-	 * A source-level fallthrough has no return operand to prove.
-	 * Check the existing implicit return slot only on that edge.
-	 */
-	if (block->succ != NULL &&
-	    block->succ->type == HIR_BLOCK_END &&
-	    !block->is_return_edge) {
+		/* Checks the implicit value against the declared return type. */
 		ok = lir_emit_return_check(block);
 		if (!ok)
 			return false;
-	}
 #endif
+	}
 
 	/*
 	 * If the block is the tail of the siblings, it needs an explicit
@@ -1820,7 +1816,7 @@ lir_emit_implicit_return(void)
 		return false;
 
 #if defined(NOCT_USE_OPTIMIZER)
-	/* Stores the tag, which the JIT leaves out for a slot of a fixed type. */
+	/* Emits the same tag as the path of a return statement with a value. */
 	lir_note_tmpvar_type(0, NOCT_VALUE_INT);
 	ok = lir_put_materialize_type(0, NOCT_VALUE_INT);
 	if (!ok)

@@ -29,6 +29,8 @@ func loop_float() { var x = 0.5; for (i in 0..10) { x = x + 1.5; } }
 func loop_while(a) { while (a < 9) { a = a + 1; } }
 func loop_array(a) { for (v in a) { var y = v; } }
 func loop_return(a, c) { for (i in 0..3) { if (i == c) { return 100 + i; } } }
+func loop_break(a) { for (i in 0..9) { if (i == a) { break; } } }
+func while_break(a) { while (1) { if (a == 9) { break; } a = a + 1; } }
 func branch(a, c) { if (c) { return 9; } }
 func branch_else(a, c) { if (c == 1) { return 9; } else if (c == 2) { a = 5; } else { return 8; } }
 func branch_all(a) { if (a) { return 9; } else { return 8; } }
@@ -42,6 +44,8 @@ func bare_float() { var x = 1.5; x = x * 2.0; return; }
 func bare_branch(a, c) { if (c) { return; } return 9; }
 func bare_loop(a) { for (i in 0..4) { if (i == a) { return; } } return 9; }
 func bare_void(a: int): void { return; }
+__fast func fast_void(a: int): void { var x: int = a + 1; }
+__fast func fast_bare(a: int): void { return; }
 
 func main() {
     print(empty());
@@ -62,6 +66,8 @@ func main() {
     print(loop_while(5));
     print(loop_array([3, 4]));
     print(loop_return(5, 9));
+    print(loop_break(5));
+    print(while_break(5));
     print(branch(5, 0));
     print(branch_else(5, 2));
     print(typed_int(5));
@@ -74,6 +80,8 @@ func main() {
     print(bare_branch(5, 1));
     print(bare_loop(2));
     print(bare_void(5));
+    print(fast_void(5));
+    print(fast_bare(5));
 
     var lambda = (a) => { var x = a; };
     print(lambda(5));

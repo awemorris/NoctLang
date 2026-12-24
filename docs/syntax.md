@@ -289,10 +289,15 @@ func main() {
 ```
 
 This holds for every function, including methods, lambda functions, and
-functions with a return annotation.  At optimization level 2 and above
-the `0` is checked against the annotation like any other value, so it is
-an error in a function annotated with anything but `int` or `void`.  A
-`return;` is an error there in every annotated function but a `void` one.
+functions with a return annotation.  In a build with optimizer support,
+the `0` is checked against the annotation at optimization level 2 and
+above like any other value, so it is an error in a function annotated
+with anything but `int` or `void`.  A build without the optimizer does
+not make this check and returns `0`.  At level 2 and above, a `return;`
+is an error in every build when the function has an annotation other
+than `void`.  A `__fast` function that returns a value follows the
+stricter rules in [`__fast func`](#__fast-func) instead: from level 1,
+every reachable path must return a value.
 
 Functions compiled by an older version returned the value of the first
 argument, or of the first local variable, instead, and `return;`
