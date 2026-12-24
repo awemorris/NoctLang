@@ -899,7 +899,7 @@ if (Global.hasVariable("globalVar1")
 
 Executes a young GC.  It may run an old GC first, when the old region is
 nearly full, or when outdated copies of resized arrays and dictionaries have
-made the young GCs keep much that may be dead.
+cost the young GCs too much work.
 It skips the young GC when the live young objects do not fit in the free space
 of the graduate and old regions together.  Further calls then do nothing until
 the next old GC.

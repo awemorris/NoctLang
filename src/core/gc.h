@@ -196,12 +196,14 @@ struct rt_gc_info {
 
 	/*
 	 * Work of the young collections for superseded tenure objects since
-	 * the last old collection, and the cost to mark the objects that one
-	 * left in tenure.  The old collection runs again when the former
-	 * exceeds the latter.
+	 * the last old collection, and the cost of the mark of that one.  The
+	 * old collection runs again when the former exceeds the latter.
 	 */
 	size_t superseded_work;
 	size_t tenure_live_cost;
+
+	/* References that the current old collection has queued to mark. */
+	size_t marked_ref_count;
 
 	/* Objects that the current young collection has copied. */
 	size_t copied_count;
@@ -218,6 +220,15 @@ struct rt_gc_info {
 	 * after such a collection.  A successful reopen clears it.
 	 */
 	bool reclaim_has_raised;
+
+#if defined(NOCT_USE_GC_CHECK)
+	/*
+	 * Value of superseded_work at the start of the last young collection,
+	 * and the copies that this one has made for superseded objects.
+	 */
+	size_t check_work_start;
+	size_t check_work_copied;
+#endif
 };
 
 /*
