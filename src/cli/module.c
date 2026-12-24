@@ -643,6 +643,24 @@ cli_module_get_root_artifact(
 }
 
 /*
+ * Returns the path that a diagnostic should show for one logical source name.
+ */
+const char *
+cli_module_get_display_path(
+	const char *source)
+{
+	int index;
+
+	/* Keeps a name that belongs to no filesystem artifact. */
+	index = cli_module_find_logical_source(source);
+	if (index < 0)
+		return source;
+
+	/* Succeeded: returns the path that the artifact was read from. */
+	return cli_module_record_table[index].artifact.physical_path;
+}
+
+/*
  * Returns the last graph-build diagnostic.
  */
 const char *
@@ -1995,7 +2013,7 @@ cli_module_prepare_source(
 	/* Parses the source text into the global AST arena. */
 	ok = ast_build(record->artifact.logical_source, (const char *)record->artifact.data);
 	if (!ok) {
-		cli_module_set_frontend_error(ast_get_file_name(), ast_get_error_line(), ast_get_error_message());
+		cli_module_set_frontend_error(record->artifact.physical_path, ast_get_error_line(), ast_get_error_message());
 		ast_cleanup();
 		return false;
 	}
@@ -2004,7 +2022,7 @@ cli_module_prepare_source(
 	/* Collects checked-function prototypes for cross-module optimization. */
 	ok = hir_fast_checked_collect_prototypes();
 	if (!ok) {
-		cli_module_set_frontend_error(hir_get_file_name(), hir_get_error_line(), hir_get_error_message());
+		cli_module_set_frontend_error(record->artifact.physical_path, hir_get_error_line(), hir_get_error_message());
 		goto cleanup;
 	}
 #endif

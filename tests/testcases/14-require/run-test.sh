@@ -142,6 +142,19 @@ done
     > "$TMP/paths/out"
 diff -u "$TMP/paths/expected" "$TMP/paths/out"
 
+# A diagnostic shows the path that was given, not the portable name.
+printf '%s\n' 'func main() {' '  var a = ;' '}' > "$TMP/paths/other/syntax.noct"
+printf '%s\n' 'func main() {' '  break;' '}' > "$TMP/paths/other/late.noct"
+for path in ../other/syntax.noct ../other/late.noct \
+    "$TMP/paths/other/syntax.noct" "$TMP/paths/other/late.noct"; do
+    if (cd "$TMP/paths/work" && "$NOCT" -j0 "$path") \
+        > "$TMP/paths/bad.log" 2>&1; then
+        echo "invalid program was accepted: $path" >&2
+        exit 1
+    fi
+    grep -F "$path:2: " "$TMP/paths/bad.log" >/dev/null
+done
+
 # An application stores a portable name, and never a parent component.
 (cd "$TMP/paths/work" && \
     "$NOCT" --compile --app "$TMP/paths/two.nap" ../other/x.noct)

@@ -355,6 +355,7 @@ command_run(
 
 runtime_error:
 	noct_get_error_file(env, &file);
+	file = cli_module_get_display_path(file);
 	noct_get_error_line(env, &line);
 	noct_get_error_message(env, &message);
 	wide_printf(N_TR("%s:%d: Error: %s\n"), file, line, message);
