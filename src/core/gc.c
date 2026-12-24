@@ -3477,8 +3477,18 @@ rt_gc_compact_gc_body(
 		obj = obj->next;
 	}
 
-	if (env->vm->gc.compact_count == 0)
+	/*
+	 * Clears the used part of an empty region.  That joins its free
+	 * blocks, because the region has no block then.
+	 */
+	if (env->vm->gc.compact_count == 0) {
+		memset(env->vm->gc.tenure_freelist.top,
+		       0,
+		       (size_t)(env->vm->gc.tenure_frontier - env->vm->gc.tenure_freelist.top));
+
+		/* Succeeded: there is nothing to move. */
 		return true;
+	}
 
 	/* Allocates the before/after address mapping tables. */
 	env->vm->gc.compact_before = noct_malloc(env->vm->gc.compact_count * sizeof(void *));

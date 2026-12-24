@@ -129,7 +129,7 @@ run_cases()
         fi
         heaps=
         case "$tc" in
-        12-*|13-*) heaps='default small full' ;;
+        12-*|13-*|14-*) heaps='default small full' ;;
         esac
         run_case "$run" "${tc%.noct}" "$tc" "$tc.out" "$@"
     done
