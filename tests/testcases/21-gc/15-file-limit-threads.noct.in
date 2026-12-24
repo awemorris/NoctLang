@@ -1,6 +1,7 @@
 // Threads that leave dead handles run beside threads that allocate, so that a
-// collection for a failed open stops them.  Then a program with a counter that
-// dies every time stays at the limit.
+// collection for a failed open stops them.  Then threads compete for the
+// descriptors that collections free.  Then a program with a counter that dies
+// every time stays at the limit.
 // Run with a small limit of open files (ulimit -n 40).
 func one(path) {
     var l = [];
@@ -30,6 +31,22 @@ func maker(seed) {
     return bad;
 }
 
+// Leaves a dozen handles dead, so that the four threads together pass the
+// limit, and then needs one more.
+func fill(path) {
+    for (i in 0..12) File.open(path, "r");
+    return 0;
+}
+
+func racer(path) {
+    var bad = 0;
+    for (i in 0..STEPS) {
+        fill(path);
+        if (FileUtil.checkFileExists(path) != 1) bad = bad + 1;
+    }
+    return bad;
+}
+
 func take(held, path) {
     Array.push(held, File.open(path, "r"));
     return 0;
@@ -45,6 +62,12 @@ func main() {
     var bad = Thread.joinThread(a) + Thread.joinThread(b);
     bad = bad + Thread.joinThread(c) + Thread.joinThread(d);
     print("threads " + bad);
+
+    var racers = [];
+    for (i in 0..4) racers[i] = Thread.createThread(racer, path);
+    bad = 0;
+    for (i in 0..4) bad = bad + Thread.joinThread(racers[i]);
+    print("race " + bad);
 
     bad = 0;
     var live = [];
