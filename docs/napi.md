@@ -1461,7 +1461,7 @@ size_t noct_conf_gc_graduate_size = 256 * 1024;
 
 Tenure is the last stage region, i.e., tenure region size is the heap size.
 
-256 MB by default.
+256 MB by default, unless the build defines `NOCT_GC_TENURE_SIZE`.
 
 ```
 extern size_t noct_conf_gc_tenure_size = 256 * 1024 * 1024;

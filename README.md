@@ -433,7 +433,7 @@ parallel execution backend.
 ```
   --gc-nursery-size=N  ... first GC space size in bytes (default: 2MB = 2097152)
   --gc-graduate-size=N ... second GC space size in bytes (default: 256KB = 262144)
-  --gc-tenure-size=N   ... final GC space size in bytes (default: 256MB = 268435456)
+  --gc-tenure-size=N   ... final GC space size in bytes (default: 256MB = 268435456, or as built)
   --gc-lop-threshold=N ... move objects larger than N-bytes to final GC space (default: 32KB = 32768)
 ```
 
