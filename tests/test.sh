@@ -49,6 +49,7 @@ Toolchain/integration suites:
   ctrans [dir]     ANSI C translation tests (default: build-static).
   repl [dir]       REPL session tests (default: build-static).
   fma [dir]        FMA helper C test (default: build-debug).
+  vm-startup [dir] VM creation with little memory and with small heaps.
   jit-slab [dir]   JIT slab allocator and retry tests.
   jit-bool         Static check: no 32-bit EAX test after a JIT helper call (BUG-804).
   jit-branch ...   Long-branch test; arguments are [emulator ...] noct.
@@ -117,6 +118,7 @@ api)             run_script run-api.sh "$@" ;;
 ctrans)          run_script run-ctrans.sh "$@" ;;
 repl)            run_script run-repl.sh "$@" ;;
 fma)             run_script run-fma-helper.sh "$@" ;;
+vm-startup)      run_script run-vm-startup.sh "$@" ;;
 jit-slab)        run_script run-jit-slab.sh "$@" ;;
 jit-bool)        run_script run-jit-bool-check.sh "$@" ;;
 jit-branch)      run_script run-jit-long-branch.sh "$@" ;;

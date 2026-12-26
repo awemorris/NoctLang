@@ -161,6 +161,17 @@ diff "$work/gc.expected" "$work/gc.out"
     --gc-lop-threshold=1048576 "$work/gc.noct" > "$work/gc.out"
 diff "$work/gc.expected" "$work/gc.out"
 
+# A heap that no machine can hold is an ordinary error, not a crash.
+for jit in -j0 -j; do
+    status=0
+    "$NOCT" $jit --gc-tenure-size=-1 "$work/gc.noct" \
+        > "$work/gc.out" 2>&1 || status=$?
+    if [ "$status" -ne 1 ]; then
+        echo "a too large heap ended with status $status ($jit)" >&2
+        exit 1
+    fi
+done
+
 echo 'CLI accelerator option tests:'
 
 printf 'func main() { }\n' > "$work/main.noct"

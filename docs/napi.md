@@ -179,6 +179,8 @@ This API creates a new sandboxed virtual mechine instance.
 It also returns a pointer to an environment for the calling thread.
 Note that an environment is a per-thread handle for API calls.
 
+On failure, it returns `false` and sets both pointers to `NULL`.
+
 ```
 bool
 noct_create_vm(

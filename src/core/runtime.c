@@ -98,6 +98,8 @@ static bool rt_commit_jit(struct rt_env *env);
 
 /*
  * Creates a virtual machine and its default execution environment.
+ *
+ * On failure, both outputs are NULL and nothing stays allocated.
  */
 bool
 rt_create_vm(
@@ -151,23 +153,27 @@ rt_create_vm(
 	if (!rt_init_global(*default_env)) {
 		noct_free(*default_env);
 		noct_free(*vm);
+		*default_env = NULL;
+		*vm = NULL;
 		return false;
 	}
 
 	/* Initializes the garbage collector. */
 	if (!rt_gc_init(*vm)) {
 		rt_cleanup_global(*default_env);
+		rt_gc_cleanup(*vm);
 		noct_free(*default_env);
 		noct_free(*vm);
+		*default_env = NULL;
+		*vm = NULL;
 		return false;
 	}
 
 	/* Registers the built-in intrinsic functions. */
 	if (!rt_register_intrinsics(*default_env)) {
-		rt_cleanup_global(*default_env);
-		rt_gc_cleanup(*vm);
-		noct_free(*default_env);
-		noct_free(*vm);
+		(void)rt_destroy_vm(*vm);
+		*default_env = NULL;
+		*vm = NULL;
 		return false;
 	}
 
