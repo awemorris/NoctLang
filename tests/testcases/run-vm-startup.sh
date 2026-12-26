@@ -23,3 +23,14 @@ wrap="$wrap -Wl,--wrap=strdup -Wl,--wrap=free"
 	"$build_dir/libnoct.a" -lm -lpthread $wrap \
 	-o "$build_dir/alloc-failure-test"
 "$build_dir/alloc-failure-test"
+
+# A mistake in the collector can turn the start into an endless loop.
+limit=
+if command -v timeout >/dev/null 2>&1; then
+    limit='timeout 120'
+fi
+
+"$cc" -I"$root/include" "$root/tests/testcases/small-nursery-test.c" \
+	"$build_dir/libnoct.a" -lm -lpthread \
+	-o "$build_dir/small-nursery-test"
+$limit "$build_dir/small-nursery-test"
