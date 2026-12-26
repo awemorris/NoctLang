@@ -161,6 +161,27 @@ diff "$work/gc.expected" "$work/gc.out"
     --gc-lop-threshold=1048576 "$work/gc.noct" > "$work/gc.out"
 diff "$work/gc.expected" "$work/gc.out"
 
+# Arguments that fill the nursery of the default heap before main() starts.
+# They do not fit on a Windows command line.
+cat > "$work/args.noct" <<'EOF'
+func main(args) {
+    for (arg in args) print(arg);
+}
+EOF
+awk 'BEGIN { for (i = 0; i < 12000; i++) printf "%0100d\n", i; }' \
+    > "$work/args.expected"
+limit=
+if command -v timeout >/dev/null 2>&1; then
+    limit='timeout 60'
+fi
+for jit in -j0 -j; do
+    case "$NOCT" in *.exe) break ;; esac
+    # shellcheck disable=SC2046,SC2086
+    $limit "$NOCT" $jit "$work/args.noct" $(cat "$work/args.expected") \
+        > "$work/args.out"
+    diff "$work/args.expected" "$work/args.out"
+done
+
 # A heap that no machine can hold is an ordinary error, not a crash.
 for jit in -j0 -j; do
     status=0
