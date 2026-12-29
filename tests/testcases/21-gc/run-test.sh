@@ -270,6 +270,23 @@ if [ "$files" -eq 1 ]; then
             run_case 3 15-file-limit-listen "$work/15-file-limit-listen.noct" \
                 15-file-limit-listen.noct.out -j -O2
         fi
+        if [ "$httpserver" -eq 1 ] && [ "$system" -eq 1 ]; then
+            cp 15-file-limit-connect.noct.in "$work/15-file-limit-connect.noct"
+            run_case 1 15-file-limit-connect "$work/15-file-limit-connect.noct" \
+                15-file-limit-connect.noct.out -j0
+            run_case 2 15-file-limit-connect "$work/15-file-limit-connect.noct" \
+                15-file-limit-connect.noct.out -j
+            run_case 3 15-file-limit-connect "$work/15-file-limit-connect.noct" \
+                15-file-limit-connect.noct.out -j -O2
+            sed "s|WORK|$work|g" 15-file-limit-accept.noct.in \
+                > "$work/15-file-limit-accept.noct"
+            run_case 1 15-file-limit-accept "$work/15-file-limit-accept.noct" \
+                15-file-limit-accept.noct.out -j0
+            run_case 2 15-file-limit-accept "$work/15-file-limit-accept.noct" \
+                15-file-limit-accept.noct.out -j
+            run_case 3 15-file-limit-accept "$work/15-file-limit-accept.noct" \
+                15-file-limit-accept.noct.out -j -O2
+        fi
     )
 fi
 echo 'All GC tests passed.'
