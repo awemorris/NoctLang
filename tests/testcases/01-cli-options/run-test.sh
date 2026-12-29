@@ -193,6 +193,22 @@ for jit in -j0 -j; do
     fi
 done
 
+# Small nurseries across the bypass boundary must start all built-in APIs and
+# finish quickly.
+limit20=
+if command -v timeout >/dev/null 2>&1; then
+    limit20='timeout 20'
+fi
+printf 'func main() {\n    print("ok");\n}\n' > "$work/nursery.noct"
+printf 'ok\n' > "$work/nursery.expected"
+for size in 0 512 1024 4096 8192 16383 16384 20000; do
+    for jit in -j0 -j; do
+        $limit20 "$NOCT" $jit --gc-nursery-size=$size \
+            --gc-graduate-size=4096 "$work/nursery.noct" > "$work/nursery.out"
+        diff "$work/nursery.expected" "$work/nursery.out"
+    done
+done
+
 echo 'CLI accelerator option tests:'
 
 printf 'func main() { }\n' > "$work/main.noct"

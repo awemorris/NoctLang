@@ -881,6 +881,7 @@ static bool cfunc_FileUtil_mmap32(NoctEnv *env);
 static bool cfunc_FileUtil_mmap64(NoctEnv *env);
 static bool cfunc_FileUtil_mflush(NoctEnv *env);
 static bool cfunc_FileUtil_munmap(NoctEnv *env);
+static bool register_file_pinned(NoctEnv *env, NoctValue *file_dict, NoctValue *fileutil_dict);
 static bool (*file_cfunc_for_id(enum file_cfunc_id id))(NoctEnv *env);
 static bool file_get_status(const char *path, bool *is_regular, uint64_t *size);
 static bool file_should_reopen(NoctEnv *env, NoctValue *path, const char **path_s, bool is_silent, struct rt_gc_reclaim *reclaim, bool is_open);
@@ -918,25 +919,52 @@ noct_register_api_file(
 {
 	NoctValue file_dict;
 	NoctValue fileutil_dict;
+	bool result;
+
+	/* Initializes both dictionaries before exposing them as GC roots. */
+	memset(&file_dict, 0, sizeof(file_dict));
+	memset(&fileutil_dict, 0, sizeof(fileutil_dict));
+
+	/* Roots both package dictionaries during registration. */
+	if (!noct_pin_local(env, 2, &file_dict, &fileutil_dict))
+		return false;
+
+	/* Registers every File and FileUtil function while both remain rooted. */
+	result = register_file_pinned(env, &file_dict, &fileutil_dict);
+
+	/* Releases both dictionary roots after registration. */
+	(void)noct_unpin_local(env, 2, &file_dict, &fileutil_dict);
+
+	/* Reports the File API registration result. */
+	return result;
+}
+
+/* Registers all File and FileUtil functions while both dictionaries are pinned. */
+static bool
+register_file_pinned(
+	NoctEnv *env,
+	NoctValue *file_dict,
+	NoctValue *fileutil_dict)
+{
 	NoctValue funcval;
 	NoctValue *package;
 	bool (*cfunc)(NoctEnv *env);
 	size_t i;
 
 	/* Creates the File package dictionary. */
-	if (!noct_make_empty_dict(env, &file_dict))
+	if (!noct_make_empty_dict(env, file_dict))
 		return false;
 
 	/* Creates the FileUtil package dictionary. */
-	if (!noct_make_empty_dict(env, &fileutil_dict))
+	if (!noct_make_empty_dict(env, fileutil_dict))
 		return false;
 
 	/* Publishes the File package dictionary. */
-	if (!noct_set_global(env, "File", &file_dict))
+	if (!noct_set_global(env, "File", file_dict))
 		return false;
 
 	/* Publishes the FileUtil package dictionary. */
-	if (!noct_set_global(env, "FileUtil", &fileutil_dict))
+	if (!noct_set_global(env, "FileUtil", fileutil_dict))
 		return false;
 
 	/* Registers every File and FileUtil function in table order. */
@@ -944,9 +972,9 @@ noct_register_api_file(
 		/* Resolves the function and destination package. */
 		cfunc = file_cfunc_for_id(ffi_items[i].cfunc_id);
 		if (strcmp(ffi_items[i].package_name, "File") == 0) {
-			package = &file_dict;
+			package = file_dict;
 		} else {
-			package = &fileutil_dict;
+			package = fileutil_dict;
 		}
 
 		/* Registers the native function as a global value. */

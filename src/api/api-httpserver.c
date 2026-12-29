@@ -182,6 +182,7 @@ static bool poller_add_entry(NoctEnv *env, struct poller_obj *poller, sock_t fd,
 static void poller_remove_entry(struct poller_obj *poller, int index);
 static bool poller_sync(NoctEnv *env, struct poller_obj *poller);
 static bool detach_socket(NoctEnv *env, NoctValue *poller_handle, struct socket_obj *sock);
+static bool register_httpserver_pinned(NoctEnv *env, NoctValue *srv_dict, NoctValue *tmp);
 static bool cfunc_HttpServer_listen(NoctEnv *env);
 static bool cfunc_HttpServer_connect(NoctEnv *env);
 static bool cfunc_HttpServer_accept(NoctEnv *env);
@@ -208,6 +209,33 @@ noct_register_api_httpserver(
 {
 	NoctValue srv_dict;
 	NoctValue tmp;
+	bool result;
+
+	/* Initializes the values before exposing them as GC roots. */
+	memset(&srv_dict, 0, sizeof(srv_dict));
+	memset(&tmp, 0, sizeof(tmp));
+
+	/* Pins the values that survive registration calls. */
+	if (!noct_pin_local(env, 2, &srv_dict, &tmp))
+		return false;
+
+	/* Registers every HttpServer function while the roots remain pinned. */
+	result = register_httpserver_pinned(env, &srv_dict, &tmp);
+
+	/* Releases the registration roots. */
+	(void)noct_unpin_local(env, 2, &srv_dict, &tmp);
+
+	/* Reports the HttpServer API registration result. */
+	return result;
+}
+
+/* Registers all HttpServer functions while the roots are pinned. */
+static bool
+register_httpserver_pinned(
+	NoctEnv *env,
+	NoctValue *srv_dict,
+	NoctValue *tmp)
+{
 	NoctValue funcval;
 	const struct ffi_item *ffi_items;
 	const char *param[NOCT_ARG_MAX];
@@ -219,11 +247,6 @@ noct_register_api_httpserver(
 	static bool initialized;
 	int startup_result;
 #endif
-
-	/* Pin the values that survive registration calls. */
-	memset(&srv_dict, 0, sizeof(NoctValue));
-	memset(&tmp, 0, sizeof(NoctValue));
-	noct_pin_local(env, 2, &srv_dict, &tmp);
 
 #if defined(NOCT_TARGET_WINDOWS)
 	/* Initialize Winsock once for this process. */
@@ -249,11 +272,11 @@ noct_register_api_httpserver(
 #endif
 
 	/* Create the global HttpServer dictionary. */
-	if (!noct_make_empty_dict(env, &srv_dict))
+	if (!noct_make_empty_dict(env, srv_dict))
 		return false;
 
 	/* Publish the global HttpServer dictionary. */
-	if (!noct_set_global(env, "HttpServer", &srv_dict))
+	if (!noct_set_global(env, "HttpServer", srv_dict))
 		return false;
 
 	/* Register every HttpServer function in declaration order. */
@@ -281,20 +304,17 @@ noct_register_api_httpserver(
 			return false;
 
 		/* Publish the function in the HttpServer dictionary. */
-		if (!noct_set_dict_elem_cstr(env, &srv_dict, ffi_items[i].field_name, &funcval))
+		if (!noct_set_dict_elem_cstr(env, srv_dict, ffi_items[i].field_name, &funcval))
 			return false;
 	}
 
 	/* Publish the readable event flag. */
-	if (!noct_set_dict_elem_make_int(env, &srv_dict, "READ", &tmp, EVENT_READ))
+	if (!noct_set_dict_elem_make_int(env, srv_dict, "READ", tmp, EVENT_READ))
 		return false;
 
 	/* Publish the writable event flag. */
-	if (!noct_set_dict_elem_make_int(env, &srv_dict, "WRITE", &tmp, EVENT_WRITE))
+	if (!noct_set_dict_elem_make_int(env, srv_dict, "WRITE", tmp, EVENT_WRITE))
 		return false;
-
-	/* Release the registration roots. */
-	noct_unpin_local(env, 2, &srv_dict, &tmp);
 
 	/* Report successful API registration. */
 	return true;
