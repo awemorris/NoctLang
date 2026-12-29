@@ -173,7 +173,10 @@ static const struct ffi_item *get_ffi_items(size_t *count);
 static bool get_handle_native(NoctEnv *env, NoctValue *handle, int magic, void **native);
 static bool get_open_socket(NoctEnv *env, NoctValue *handle, struct socket_obj **sock);
 static sock_t open_listener_socket(NoctEnv *env, const struct addrinfo *ai);
-static bool listener_should_reopen(NoctEnv *env, struct rt_gc_reclaim *reclaim, bool is_open);
+#if !defined(NOCT_TARGET_WINDOWS)
+static bool is_fd_limit_errno(int err);
+#endif
+static bool socket_should_reopen(NoctEnv *env, struct rt_gc_reclaim *reclaim, bool is_open);
 static bool make_socket_handle(NoctEnv *env, NoctValue *handle, sock_t fd);
 static void socket_finalizer(void *native_pointer);
 static void poller_finalizer(void *native_pointer);
@@ -736,7 +739,7 @@ open_listener_socket(
 	/* Tries until it opens, or collecting cannot help any more. */
 	for (;;) {
 		fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-		if (!listener_should_reopen(env, &reclaim, fd != SOCK_INVALID))
+		if (!socket_should_reopen(env, &reclaim, fd != SOCK_INVALID))
 			break;
 	}
 
@@ -744,13 +747,33 @@ open_listener_socket(
 	return fd;
 }
 
+#if !defined(NOCT_TARGET_WINDOWS)
+/* Checks whether an errno value indicates an open-file limit. */
+static bool
+is_fd_limit_errno(
+	int err)
+{
+#if defined(EMFILE)
+	if (err == EMFILE)
+		return true;
+#endif
+#if defined(ENFILE)
+	if (err == ENFILE)
+		return true;
+#endif
+
+	/* Reports a non-limit error code. */
+	return false;
+}
+#endif
+
 /*
  * Called after every try to open a socket.  Returns true when it should be
  * tried again.  errno is left as the try set it.  Winsock reports its errors
  * without errno and is left as it is.
  */
 static bool
-listener_should_reopen(
+socket_should_reopen(
 	NoctEnv *env,
 	struct rt_gc_reclaim *reclaim,
 	bool is_open)
@@ -771,18 +794,10 @@ listener_should_reopen(
 
 	/* Only a limit of open files can be helped by collecting. */
 	is_at_limit = false;
-	if (!is_open) {
-#if defined(EMFILE)
-		if (try_error == EMFILE)
-			is_at_limit = true;
-#endif
-#if defined(ENFILE)
-		if (try_error == ENFILE)
-			is_at_limit = true;
-#endif
-	}
+	if (!is_open)
+		is_at_limit = is_fd_limit_errno(try_error);
 
-	/* A listener reports its failure, so it is not a silent caller. */
+	/* A socket caller reports its failure, so it is not a silent caller. */
 	should_retry = rt_gc_retry_open(env, reclaim, false, is_at_limit);
 
 	/* Gives the caller the error of the try. */
@@ -917,8 +932,14 @@ cfunc_HttpServer_connect(
 	struct addrinfo hints;
 	struct addrinfo *res;
 	struct addrinfo *ai;
+	struct rt_gc_reclaim reclaim;
 	sock_t fd;
 	int on;
+	int gai_err;
+	bool hit_limit;
+#if !defined(NOCT_TARGET_WINDOWS)
+	int sock_err;
+#endif
 
 	/* Pins the argument and result values. */
 	memset(&host, 0, sizeof(NoctValue));
@@ -952,37 +973,67 @@ cfunc_HttpServer_connect(
 	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
 
-	/* Resolves and connects without blocking the VM. */
+	/* Nothing has been collected for this connection yet. */
+	memset(&reclaim, 0, sizeof(reclaim));
 	fd = SOCK_INVALID;
-	noct_enter_blocking(env);
 
-	/* Tries each resolved address when resolution succeeds. */
-	if (getaddrinfo(host_buf, port_s, &hints, &res) == 0) {
-		/* Connects the first usable resolved address. */
-		for (ai = res; ai != NULL; ai = ai->ai_next) {
-			/* Opens a socket for this address candidate. */
-			fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+	/* Tries to connect, collecting dead handles if the file limit is hit. */
+	for (;;) {
+		hit_limit = false;
 
-			/* Skips an address whose socket could not be opened. */
-			if (fd == SOCK_INVALID)
-				continue;
+		/* Resolves and connects without blocking the VM. */
+		noct_enter_blocking(env);
+		gai_err = getaddrinfo(host_buf, port_s, &hints, &res);
 
-			/* Stops after connecting a usable address. */
-			if (connect(fd, ai->ai_addr, (socklen_arg_t)ai->ai_addrlen) == 0) {
-				break;
+		/* Tries each resolved address when resolution succeeds. */
+		if (gai_err == 0) {
+			/* Connects the first usable resolved address. */
+			for (ai = res; ai != NULL; ai = ai->ai_next) {
+				/* Opens a socket for this address candidate. */
+				fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+
+				/* Records an open-file limit failure and skips this candidate. */
+				if (fd == SOCK_INVALID) {
+#if !defined(NOCT_TARGET_WINDOWS)
+					sock_err = errno;
+					if (is_fd_limit_errno(sock_err))
+						hit_limit = true;
+#endif
+					continue;
+				}
+
+				/* Stops after connecting a usable address. */
+				if (connect(fd, ai->ai_addr, (socklen_arg_t)ai->ai_addrlen) == 0)
+					break;
+
+				/* Closes a socket that could not connect. */
+				sock_close(fd);
+				fd = SOCK_INVALID;
 			}
 
-			/* Closes a socket that could not connect. */
-			sock_close(fd);
-			fd = SOCK_INVALID;
+			/* Releases the resolved address list. */
+			freeaddrinfo(res);
+		} else {
+#if !defined(NOCT_TARGET_WINDOWS) && defined(EAI_SYSTEM)
+			/* Records an open-file limit failure during name resolution. */
+			if (gai_err == EAI_SYSTEM) {
+				sock_err = errno;
+				if (is_fd_limit_errno(sock_err))
+					hit_limit = true;
+			}
+#endif
 		}
 
-		/* Releases the resolved address list. */
-		freeaddrinfo(res);
-	}
+		/* Returns this thread to VM execution. */
+		noct_leave_blocking(env);
 
-	/* Returns this thread to VM execution. */
-	noct_leave_blocking(env);
+		/* Collects dead handles and retries only on an open-file limit. */
+#if !defined(NOCT_TARGET_WINDOWS)
+		errno = hit_limit ? EMFILE : 0;
+#endif
+		if (!socket_should_reopen(env, &reclaim, fd != SOCK_INVALID))
+			break;
+	}
 
 	/* Reports that no resolved address could be connected. */
 	if (fd == SOCK_INVALID) {
@@ -1019,9 +1070,13 @@ cfunc_HttpServer_accept(
 	NoctValue server;
 	NoctValue handle;
 	struct socket_obj *sock;
+	struct rt_gc_reclaim reclaim;
 	sock_t fd;
 	sock_t conn_fd;
 	int on;
+#if !defined(NOCT_TARGET_WINDOWS)
+	int error;
+#endif
 
 	/* Pins the argument and result values. */
 	memset(&server, 0, sizeof(NoctValue));
@@ -1032,41 +1087,67 @@ cfunc_HttpServer_accept(
 	if (!noct_get_arg_check_dict(env, 0, &server))
 		return false;
 
-	/* Retrieves the open listener control block. */
-	if (!get_open_socket(env, &server, &sock))
-		return false;
+	/* Nothing has been collected for this accept yet. */
+	memset(&reclaim, 0, sizeof(reclaim));
+#if !defined(NOCT_TARGET_WINDOWS)
+	error = 0;
+#endif
 
-	/* Copies the descriptor before entering the blocking region. */
-	fd = sock->fd;
-
-	/*
-	 * Accepts a connection without blocking the VM. The descriptor was
-	 * read out of the control block before parking.
-	 */
-	noct_enter_blocking(env);
-
-	/* Retries an interrupted accept operation. */
+	/* Accepts a connection, collecting dead handles at the open-file limit. */
 	for (;;) {
-		conn_fd = accept(fd, NULL, NULL);
+		/* Retrieves the open listener control block on each try. */
+		if (!get_open_socket(env, &server, &sock))
+			return false;
 
-		/* Stops after accepting a connection. */
-		if (conn_fd != SOCK_INVALID)
+		/* Copies the descriptor before entering the blocking region. */
+		fd = sock->fd;
+
+		/*
+		 * Accepts a connection without blocking the VM. The descriptor was
+		 * read out of the control block before parking.
+		 */
+		noct_enter_blocking(env);
+
+		/* Retries an interrupted accept operation. */
+		for (;;) {
+			conn_fd = accept(fd, NULL, NULL);
+
+			/* Stops after accepting a connection. */
+			if (conn_fd != SOCK_INVALID)
+				break;
+
+			/* Retries an interrupted system call. */
+			if (SOCK_INTR())
+				continue;
+
+			/* Stops after a non-interruption failure. */
 			break;
+		}
 
-		/* Retries an interrupted system call. */
-		if (SOCK_INTR())
-			continue;
+		/* Preserves errno before leaving the blocking region can overwrite it. */
+#if !defined(NOCT_TARGET_WINDOWS)
+		error = errno;
+#endif
 
-		/* Stops after a non-interruption failure. */
-		break;
+		/* Returns this thread to VM execution. */
+		noct_leave_blocking(env);
+
+		/* Restores the accept error for the reopen check. */
+#if !defined(NOCT_TARGET_WINDOWS)
+		errno = error;
+#endif
+
+		/* Collects dead handles and retries when too many files are open. */
+		if (!socket_should_reopen(env, &reclaim, conn_fd != SOCK_INVALID))
+			break;
 	}
-
-	/* Returns this thread to VM execution. */
-	noct_leave_blocking(env);
 
 	/* Handles a failed or non-blocking accept operation. */
 	if (conn_fd == SOCK_INVALID) {
-		/* Reports no pending connection on a non-blocking listener. */
+		/* Checks the saved error for a non-blocking listener. */
+#if !defined(NOCT_TARGET_WINDOWS)
+		errno = error;
+#endif
 		if (SOCK_WOULDBLOCK()) {
 			/* Publishes the empty accept result. */
 			if (!noct_set_return_make_int(env, &handle, 0))
