@@ -236,7 +236,8 @@ rt_get_string(
 	uint32_t *hash)
 {
 	/* Rejects a truncated string header. */
-	if (*pc + 8 > func->bytecode_size) {
+	if (*pc > func->bytecode_size ||
+	    func->bytecode_size - *pc < 8) {
 		rt_error(env, BROKEN_BYTECODE);
 		return false;
 	}
@@ -252,7 +253,7 @@ rt_get_string(
 		(uint32_t)func->bytecode[*pc + 7];
 
 	/* Rejects a string whose payload extends past the bytecode end. */
-	if (*pc + 8 + *len > func->bytecode_size) {
+	if (*len > func->bytecode_size - (*pc + 8)) {
 		rt_error(env, BROKEN_BYTECODE);
 		return false;
 	}
