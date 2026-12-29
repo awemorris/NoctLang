@@ -28,6 +28,7 @@ Main suites:
   require          CLI source-module resolution.
   bytecode-require Standalone .nbc require graph and compatibility tests.
   arg-count [dir]  Bytecode calls with more arguments than allowed.
+  bytecode-shape [dir] Bytecode shape validation at registration.
   thread           Thread API tests.
   thread-stress    Repeat promotion/expansion races (default: 100 times).
   httpserver       HTTP server API tests.
@@ -102,6 +103,7 @@ scoping)         run_script 13-scoping/run-test.sh "$@" ;;
 require)         run_script 14-require/run-test.sh "$@" ;;
 bytecode-require) run_script 15-bytecode-require/run-test.sh "$@" ;;
 arg-count)       run_script run-bytecode-arg-count.sh "$@" ;;
+bytecode-shape)  run_script run-bytecode-shape.sh "$@" ;;
 thread)          run_script 16-thread/run-test.sh "$@" ;;
 thread-stress)   run_script run-thread-stress.sh "$@" ;;
 httpserver)      run_script 17-httpserver/run-test.sh "$@" ;;
