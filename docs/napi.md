@@ -1471,7 +1471,7 @@ extern size_t noct_conf_gc_tenure_size = 256 * 1024 * 1024;
 
 ### GC Large-Object-Promotion Threshold
 
-32 KB by default.
+32 KB by default. Values larger than what fits in the nursery are lowered.
 
 ```
 extern size_t noct_conf_gc_lop_threshold = 32 * 1024;

@@ -17,9 +17,9 @@
 
 #include <stdio.h>
 
-/* Nursery sizes that the start of a VM fills. */
+/* Nursery sizes spanning both the bypass range and active young-GC range. */
 #define NURSERY_STEP	64
-#define NURSERY_LAST	16384
+#define NURSERY_LAST	32768
 
 /* A graduate space that overflows into the tenure space. */
 #define GRADUATE_SIZE	4096
