@@ -22,7 +22,7 @@ func close_all(held) {
 
 func count_free(path) {
     var held = [];
-    while (FileUtil.checkFileExists(path) == 1) Array.push(held, File.open(path, "r"));
+    while (FileUtil.tryReadText(path) == "x") Array.push(held, File.open(path, "r"));
     var free = Array.size(held);
     close_all(held);
     return free;
