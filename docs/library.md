@@ -218,6 +218,8 @@ stalls a collection running in another thread.
 ### Thread.createThread(func, param)
 
 Starts a thread that runs `func(param)` and returns a thread handle.
+A thread that is never joined still releases its system resources when
+it finishes.
 
 ```
 func worker(param) {
