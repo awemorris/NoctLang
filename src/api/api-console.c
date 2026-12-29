@@ -28,6 +28,7 @@ static const char *console_print_param[NOCT_ARG_MAX] = {
 	"msg"
 };
 
+static bool register_console_pinned(NoctEnv *env, NoctValue *dict);
 static bool cfunc_Console_print(NoctEnv *env);
 static bool serialize_printer(NoctEnv *env, char *buf, size_t size, NoctValue *value, bool is_inside_obj);
 static int console_wide_printf(const char *format, ...);
@@ -41,14 +42,39 @@ noct_register_api_console(
 	NoctEnv *env)
 {
 	NoctValue dict;
+	bool result;
+
+	/* Initializes the dictionary before exposing it as a GC root. */
+	memset(&dict, 0, sizeof(dict));
+
+	/* Roots the Console dictionary during registration. */
+	if (!noct_pin_local(env, 1, &dict))
+		return false;
+
+	/* Registers the Console API while the dictionary remains rooted. */
+	result = register_console_pinned(env, &dict);
+
+	/* Releases the dictionary root after registration. */
+	(void)noct_unpin_local(env, 1, &dict);
+
+	/* Reports the Console API registration result. */
+	return result;
+}
+
+/* Registers the Console API functions while the dictionary is pinned. */
+static bool
+register_console_pinned(
+	NoctEnv *env,
+	NoctValue *dict)
+{
 	NoctValue funcval;
 
 	/* Creates the global Console dictionary. */
-	if (!noct_make_empty_dict(env, &dict))
+	if (!noct_make_empty_dict(env, dict))
 		return false;
 
 	/* Publishes the empty Console dictionary. */
-	if (!noct_set_global(env, "Console", &dict))
+	if (!noct_set_global(env, "Console", dict))
 		return false;
 
 	/* Registers the native Console.print function. */
@@ -66,7 +92,7 @@ noct_register_api_console(
 		return false;
 
 	/* Publishes the function in the Console dictionary. */
-	if (!noct_set_dict_elem_cstr(env, &dict, "print", &funcval)) {
+	if (!noct_set_dict_elem_cstr(env, dict, "print", &funcval)) {
 		return false;
 	}
 

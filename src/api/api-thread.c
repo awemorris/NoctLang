@@ -102,6 +102,7 @@ struct ffi_item {
 	bool (*cfunc)(NoctEnv *env);
 };
 
+static bool register_thread_pinned(NoctEnv *env, NoctValue *thread_dict);
 static const struct ffi_item *get_ffi_items(size_t *count);
 static bool thr_mutex_init(thr_mutex *m);
 static void thr_mutex_destroy(thr_mutex *m);
@@ -141,6 +142,31 @@ noct_register_api_thread(
 	NoctEnv *env)
 {
 	NoctValue thread_dict;
+	bool result;
+
+	/* Initializes the dictionary before exposing it as a GC root. */
+	memset(&thread_dict, 0, sizeof(thread_dict));
+
+	/* Roots the Thread dictionary during registration. */
+	if (!noct_pin_local(env, 1, &thread_dict))
+		return false;
+
+	/* Registers every Thread function while the dictionary remains rooted. */
+	result = register_thread_pinned(env, &thread_dict);
+
+	/* Releases the dictionary root after registration. */
+	(void)noct_unpin_local(env, 1, &thread_dict);
+
+	/* Reports the Thread API registration result. */
+	return result;
+}
+
+/* Registers all Thread functions while the package dictionary is pinned. */
+static bool
+register_thread_pinned(
+	NoctEnv *env,
+	NoctValue *thread_dict)
+{
 	NoctValue funcval;
 	const struct ffi_item *ffi_items;
 	const char *param[NOCT_ARG_MAX];
@@ -149,11 +175,11 @@ noct_register_api_thread(
 	size_t j;
 
 	/* Creates the global Thread dictionary. */
-	if (!noct_make_empty_dict(env, &thread_dict))
+	if (!noct_make_empty_dict(env, thread_dict))
 		return false;
 
 	/* Publishes the global Thread dictionary. */
-	if (!noct_set_global(env, "Thread", &thread_dict))
+	if (!noct_set_global(env, "Thread", thread_dict))
 		return false;
 
 	/* Registers every Thread function in declaration order. */
@@ -178,7 +204,7 @@ noct_register_api_thread(
 			return false;
 
 		/* Publishes the function in the Thread dictionary. */
-		if (!noct_set_dict_elem_cstr(env, &thread_dict, ffi_items[i].field_name, &funcval))
+		if (!noct_set_dict_elem_cstr(env, thread_dict, ffi_items[i].field_name, &funcval))
 			return false;
 	}
 
