@@ -623,7 +623,7 @@ cfunc_System_runCommand(
 		if (strcmp(work_directory, "") != 0) {
 			/* Reports a failed directory change in the child. */
 			if (chdir(work_directory) != 0) {
-				fprintf(stderr, N_TR("chdir() failed.\n"));
+				fprintf(stderr, "%s", N_TR("chdir() failed.\n"));
 				_exit(127);
 			}
 		}
