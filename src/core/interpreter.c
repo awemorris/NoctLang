@@ -473,7 +473,7 @@ rt_visit_inc_op(
 		rt_error(env, BROKEN_BYTECODE);
 		return false;
 	}
-	val->val.i += step;
+	val->val.i = (int32_t)((uint32_t)val->val.i + (uint32_t)step);
 
 	return true;
 }
@@ -3196,7 +3196,7 @@ rt_visit_subjnz_op(
 		return false;
 	}
 
-	v->val.i -= decrement;
+	v->val.i = (int32_t)((uint32_t)v->val.i - (uint32_t)decrement);
 
 	if (v->val.i != 0)
 		*pc = target;

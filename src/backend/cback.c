@@ -893,7 +893,7 @@ cback_visit_inc_op(
 
 	/* In-place integer increment (same semantics as the interpreter). */
 	fprintf(fp, "    if (env->frame->tmpvar[%d].type != NOCT_VALUE_INT) return false;\n", dst);
-	fprintf(fp, "    env->frame->tmpvar[%d].val.i += %d;\n", dst, step);
+	fprintf(fp, "    env->frame->tmpvar[%d].val.i = (int32_t)((uint32_t)env->frame->tmpvar[%d].val.i + (uint32_t)%d);\n", dst, dst, step);
 
 	/* Succeeded: increment emitted. */
 	return true;
@@ -2686,7 +2686,7 @@ cback_visit_subjnz_op(
 		return false;
 
 	/* Emit the decrement and conditional loop branch. */
-	fprintf(fp, "    env->frame->tmpvar[%d].val.i -= %d;\n", value, decrement);
+	fprintf(fp, "    env->frame->tmpvar[%d].val.i = (int32_t)((uint32_t)env->frame->tmpvar[%d].val.i - (uint32_t)%d);\n", value, value, decrement);
 	fprintf(fp, "    if (env->frame->tmpvar[%d].val.i != 0) goto L_pc_%u;\n", value, target);
 
 	/* Succeeded: loop-step branch emitted. */
