@@ -1404,6 +1404,7 @@ rt_check_dict_key_cstr(
 	bool *ret)
 {
 	struct rt_value key_val;
+	bool ok;
 
 	/* Pins a temporary slot so the allocated string key stays rooted. */
 	key_val.type = NOCT_VALUE_INT;
@@ -1414,23 +1415,20 @@ rt_check_dict_key_cstr(
 		rt_pin_global(env, &key_val);
 	}
 
-	/* Creates a runtime string for the C-string key. */
-	if (!rt_make_string(env, &key_val, key))
-		return false;
+	/* Creates a runtime string for the key and looks it up. */
+	ok = rt_make_string(env, &key_val, key);
+	if (ok)
+		ok = om_check_dict_key(env, dict, &key_val, ret);
 
-	/* Delegates key lookup to the object model. */
-	if (!om_check_dict_key(env, dict, &key_val, ret))
-		return false;
-
-	/* Unpins the temporary key slot. */
+	/* Unpins the temporary key slot on the success and failure paths. */
 	if (env->frame != NULL) {
 		rt_unpin_local(env, &key_val);
 	} else {
 		rt_unpin_global(env, &key_val);
 	}
 
-	/* Succeeded: the membership result is stored in *ret. */
-	return true;
+	/* Reports whether the membership result is stored in *ret. */
+	return ok;
 }
 
 /*
@@ -1623,6 +1621,7 @@ rt_remove_dict_elem_cstr(
 	const char *key)
 {
 	struct rt_value key_val;
+	bool ok;
 
 	/* Pins a temporary slot so the allocated string key stays rooted. */
 	key_val.type = NOCT_VALUE_INT;
@@ -1633,25 +1632,20 @@ rt_remove_dict_elem_cstr(
 		rt_pin_global(env, &key_val);
 	}
 
-	/* Creates a runtime string for the C-string key. */
-	if (!rt_make_string(env, &key_val, key))
-		return false;
+	/* Creates a runtime string for the key and erases the entry. */
+	ok = rt_make_string(env, &key_val, key);
+	if (ok)
+		ok = om_erase_dict_entry(env, dict, &key_val);
 
-	/* Delegates entry removal to the object model. */
-	if (!om_erase_dict_entry(env, dict, &key_val)) {
-		rt_unpin_global(env, &key_val);
-		return false;
-	}
-
-	/* Unpins the temporary key slot. */
+	/* Unpins the temporary key slot on the success and failure paths. */
 	if (env->frame != NULL) {
 		rt_unpin_local(env, &key_val);
 	} else {
 		rt_unpin_global(env, &key_val);
 	}
 
-	/* Succeeded: the entry was removed. */
-	return true;
+	/* Reports whether the entry was removed. */
+	return ok;
 }
 
 /*
