@@ -2301,7 +2301,7 @@ hir_visit_stmt_list(
 				p_search = p_search->parent;
 			}
 			if (p_search == NULL) {
-				hir_fatal(cur_astmt->line, N_TR("continue appeared outside loop."));
+				hir_fatal(cur_astmt->line, N_TR("break appeared outside loop."));
 				return false;
 			}
 
