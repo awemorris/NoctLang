@@ -495,6 +495,7 @@ rt_create_thread_env(
 	} else {
 		env->file_name[0] = '\0';
 		env->error_message[0] = '\0';
+		env->error_file_name[0] = '\0';
 		env->free_next = NULL;
 	}
 
@@ -2657,8 +2658,8 @@ const char *
 rt_get_error_file(
 	struct rt_env *env)
 {
-	/* Returns the environment's file name buffer. */
-	return &env->file_name[0];
+	/* Returns the file that was running when the error was raised. */
+	return &env->error_file_name[0];
 }
 
 /*
@@ -2687,6 +2688,9 @@ rt_error(
 	va_start(ap, msg);
 	vsnprintf(env->error_message, sizeof(env->error_message) - 1, msg, ap);
 	va_end(ap);
+
+	/* Keeps the file name, which the frames being left give back. */
+	memcpy(env->error_file_name, env->file_name, sizeof(env->error_file_name));
 }
 
 /*
