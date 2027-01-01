@@ -2724,11 +2724,12 @@ in_place_write_phase:
 		}
 	}
 
-	/* Unlocks and reports failure if the key was not present. */
+	/* Unlocks and reports an error if the key was not present. */
 	if (is_not_found) {
 		if (locked)
 			sub_dict_write_unlock(env, dict);
 
+		rt_error(env, N_TR("Dictionary key \"%s\" not found."), key->val.str->data);
 		return false;
 	}
 
